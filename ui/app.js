@@ -12,8 +12,7 @@
     selectedPresetId: null,
     configDirty: false,
     busyPower: false,
-    activeTab: "console",
-    modelsSub: "advisor",
+    activeView: "overview",
     advisorReport: null,
     advisorCat: "all",
     advisorShowAll: false,
@@ -31,6 +30,7 @@
     logQuery: "",
     autoScroll: true,
     snippetLang: "curl",
+    chatMessages: [],
     benchAbort: null,
     benchRunning: false,
     clientTps: null,
@@ -39,9 +39,10 @@
   };
 
   const BENCH_PROMPTS = {
-    speed: "Explain how Mixture-of-Experts (MoE) routing reduces active FLOPs per token compared to dense transformers. Use concise bullet points.",
+    speed: "Explain how Mixture-of-Experts (MoE) routing makes large AI models faster than dense transformers. Keep it concise with 4 bullet points.",
     reason: "A bat and a ball cost $1.10 in total. The bat costs $1.00 more than the ball. Then a second identical ball is added with a 20% discount on the second ball only. What is the exact total for the bat and both balls? Show brief steps.",
-    code: "Write a clean, idiomatic TypeScript function implementing a fixed-capacity ring buffer with O(1) push and iteration, plus brief time/space complexity notes."
+    code: "Write a clean, idiomatic TypeScript class implementing a fixed-capacity ring buffer with O(1) push and iteration, plus brief time/space complexity notes.",
+    creative: "Create a focused, practical 4-hour deep-work study schedule for learning GPU computing, including short break intervals."
   };
 
   /* ---------- Utilities ---------- */
@@ -50,7 +51,7 @@
     el.textContent = msg;
     el.classList.add("show");
     clearTimeout(toast._t);
-    toast._t = setTimeout(() => el.classList.remove("show"), 2400);
+    toast._t = setTimeout(() => el.classList.remove("show"), 2600);
   }
 
   function escHtml(str) {
@@ -75,9 +76,7 @@
     return `${sec}s`;
   }
 
-  function fmtInt(n) {
-    return n == null ? "0" : Number(n).toLocaleString();
-  }
+  function fmtInt(n) { return n == null ? "0" : Number(n).toLocaleString(); }
 
   function fmtCompact(n) {
     const v = Number(n || 0);
@@ -95,12 +94,30 @@
   }
 
   function shortGpuName(name) {
-    if (!name) return "No NVIDIA GPU";
+    if (!name) return "CPU Only";
     return name.replace(/^NVIDIA\s+GeForce\s+/i, "").replace(/\s+GPU$/i, "");
   }
 
-  function toArr(v) {
-    return Array.isArray(v) ? v : (v ? [v] : []);
+  function toArr(v) { return Array.isArray(v) ? v : (v ? [v] : []); }
+
+  function copyText(text, label) {
+    if (!text) return;
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(() => toast(label || "Copied")).catch(() => fallbackCopy(text, label));
+    } else {
+      fallbackCopy(text, label);
+    }
+  }
+
+  function fallbackCopy(text, label) {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    try { document.execCommand("copy"); toast(label || "Copied"); } catch {}
+    ta.remove();
   }
 
   /* ---------- Self-Healing Backend Transport (Multi-Port Failover + Auto-Wake) ---------- */
@@ -156,12 +173,11 @@
       state.backendOffline = false;
       return resp;
     } catch (err) {
-      // Attempt instant multi-port failover before surfacing an error
       if (await discoverLiveBackend()) {
         return fetch((state.apiBase || "") + path, opts);
       }
       if (allowWake) {
-        toast("Reconnecting to ForgeLlama Studio background service…");
+        toast("Reconnecting to ForgeLlama Studio service…");
         if (await wakeBackendService()) {
           toast("Reconnected to ForgeLlama Studio");
           return fetch((state.apiBase || "") + path, opts);
@@ -170,26 +186,6 @@
       state.backendOffline = true;
       throw err;
     }
-  }
-
-  function copyText(text, label) {
-    if (!text) return;
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(text).then(() => toast(label || "Copied")).catch(() => fallbackCopy(text, label));
-    } else {
-      fallbackCopy(text, label);
-    }
-  }
-
-  function fallbackCopy(text, label) {
-    const ta = document.createElement("textarea");
-    ta.value = text;
-    ta.style.position = "fixed";
-    ta.style.opacity = "0";
-    document.body.appendChild(ta);
-    ta.select();
-    try { document.execCommand("copy"); toast(label || "Copied"); } catch {}
-    ta.remove();
   }
 
   /* ---------- SVG Sparklines ---------- */
@@ -225,6 +221,68 @@
     `;
   }
 
+  /* ---------- 3-Step System Readiness Card ---------- */
+  function updateReadinessCard(s, effectiveStatus) {
+    const eng = s.engine || {};
+    const doc = eng.doctor || {};
+    const engineOK = !!s.serverExists && !doc.missingCudart;
+    const modelCount = state.localModels.filter((m) => m.kind === "model").length;
+    const modelsOK = modelCount > 0;
+    const serverOK = effectiveStatus === "ready" || effectiveStatus === "generating";
+
+    const dEng = $("rcDotEngine");
+    const vEng = $("rcValEngine");
+    if (engineOK) {
+      dEng.className = "rc-dot ok";
+      vEng.textContent = doc.installedBuild ? `${(s.gpuBackend || "cpu").toUpperCase()} ${doc.installedBuild}` : "Ready";
+    } else if (doc.missingCudart) {
+      dEng.className = "rc-dot warn";
+      vEng.textContent = "Fix cudart";
+    } else {
+      dEng.className = "rc-dot warn";
+      vEng.textContent = "Install";
+    }
+
+    const dMod = $("rcDotModels");
+    const vMod = $("rcValModels");
+    if (modelsOK) {
+      dMod.className = "rc-dot ok";
+      vMod.textContent = `${modelCount} ready`;
+    } else {
+      dMod.className = "rc-dot warn";
+      vMod.textContent = "Get model";
+    }
+    $("rcStepModels").dataset.goto = modelsOK ? "local" : "advisor";
+
+    const dSrv = $("rcDotServer");
+    const vSrv = $("rcValServer");
+    if (effectiveStatus === "generating") {
+      dSrv.className = "rc-dot live";
+      vSrv.textContent = "Writing…";
+    } else if (serverOK) {
+      dSrv.className = "rc-dot ok";
+      vSrv.textContent = s.model || "Online";
+    } else if (effectiveStatus === "loading") {
+      dSrv.className = "rc-dot warn";
+      vSrv.textContent = `${s.loadProgress || 0}%`;
+    } else {
+      dSrv.className = "rc-dot";
+      vSrv.textContent = "Standby";
+    }
+
+    const overall = $("rcOverall");
+    if (engineOK && modelsOK && serverOK) {
+      overall.textContent = "Ready";
+      overall.className = "rc-pill ok";
+    } else if (!engineOK || !modelsOK) {
+      overall.textContent = "Setup";
+      overall.className = "rc-pill warn";
+    } else {
+      overall.textContent = "Standby";
+      overall.className = "rc-pill";
+    }
+  }
+
   /* ---------- Status Rendering ---------- */
   function applyStatus(s) {
     state.status = s;
@@ -237,8 +295,8 @@
     document.body.dataset.state = effectiveStatus;
     $("statusRing").dataset.state = effectiveStatus;
 
-    if ((effectiveStatus === "loading" || effectiveStatus === "error") && state.prevState === "stopped" && state.activeTab !== "console") {
-      switchTab("console");
+    if (effectiveStatus === "error" && state.prevState === "stopped" && state.activeView !== "console") {
+      switchView("console");
     }
     state.prevState = effectiveStatus;
 
@@ -246,11 +304,12 @@
     const engInfo = s.engine || {};
     const docInfo = engInfo.doctor || {};
     const buildBadge = $("buildBadge");
-    const buildTxt = s.buildInfo
-      ? `llama.cpp ${s.buildInfo} · ${backendTag}`
-      : (docInfo.installedBuild ? `llama.cpp ${docInfo.installedBuild} · ${backendTag}` : `llama-server · port ${s.port || 9931}`);
+    const shortBuild = docInfo.installedBuild || (s.buildInfo ? s.buildInfo.split("-")[0] : "");
+    const buildTxt = shortBuild
+      ? `${shortBuild} · ${backendTag}`
+      : `llama-server · :${s.port || 9931}`;
     buildBadge.textContent = docInfo.missingCudart
-      ? `${buildTxt} · ⚠ CUDA Runtime Missing`
+      ? `${buildTxt} · ⚠ cudart`
       : (engInfo.updateAvailable && engInfo.latestTag ? `${buildTxt} · ↑ ${engInfo.latestTag}` : buildTxt);
     buildBadge.classList.toggle("has-issue", !!docInfo.missingCudart || !s.serverExists);
     buildBadge.classList.toggle("has-update", !docInfo.missingCudart && !!engInfo.updateAvailable);
@@ -266,15 +325,15 @@
     $("endpointText").textContent = ep.replace(/^https?:\/\//, "");
     $("endpointText").dataset.full = ep;
 
-    // Header & tab download indicator
+    // Active download indicators
     const dl = s.downloads || { activeCount: 0, speedMBps: 0, progressPct: 0 };
     const dlActive = dl.activeCount > 0;
     $("hdrDlPill").classList.toggle("hidden", !dlActive);
-    $("badgeTabDl").classList.toggle("hidden", !dlActive);
+    $("badgeNavDl").classList.toggle("hidden", !dlActive);
     if (dlActive) {
       const spd = dl.speedMBps > 0 ? ` · ${Number(dl.speedMBps).toFixed(1)} MB/s` : "";
       $("hdrDlText").textContent = `↓ ${Math.round(dl.progressPct || 0)}%${spd}`;
-      $("badgeTabDl").textContent = String(dl.activeCount);
+      $("badgeNavDl").textContent = String(dl.activeCount);
     }
 
     // Ring arc
@@ -296,18 +355,31 @@
       center.innerHTML = `<span class="ring-dot"></span>`;
     }
 
-    const titles = { stopped: "Stopped", loading: "Loading Model", ready: "Ready", generating: "Generating", error: "Launch Failed" };
-    $("statusTitle").textContent = titles[effectiveStatus] || "Stopped";
+    const titles = {
+      stopped: "AI Server Standby",
+      loading: "Loading Model into Memory",
+      ready: "AI Server Online",
+      generating: "Generating Response",
+      error: "Server Launch Failed"
+    };
+    $("statusTitle").textContent = titles[effectiveStatus] || "AI Server Standby";
 
-    if (effectiveStatus === "generating") {
-      $("slotBadge").textContent = `${Math.max(1, s.activeSlots || 1)} / ${s.totalSlots || 1} slot active`;
-    } else if (effectiveStatus === "ready") {
-      $("slotBadge").textContent = `${s.totalSlots || 1} slot idle`;
+    const modelTitle = s.model || "your model";
+    const gpuShort = shortGpuName(s.gpuName);
+    if (effectiveStatus === "ready") {
+      $("statusHumanSub").textContent = `${modelTitle} is loaded on ${gpuShort} — chat below or connect any app at 127.0.0.1:${s.port || 9931}/v1.`;
+      $("slotBadge").textContent = "Ready for prompts";
+    } else if (effectiveStatus === "generating") {
+      $("statusHumanSub").textContent = `${modelTitle} is actively streaming tokens on ${gpuShort}…`;
+      $("slotBadge").textContent = `${Math.max(1, s.activeSlots || 1)} active stream`;
     } else if (effectiveStatus === "loading") {
+      $("statusHumanSub").textContent = s.loadMessage || "Preparing GPU offload and context memory…";
       $("slotBadge").textContent = s.loadStage || "Starting";
     } else if (effectiveStatus === "error") {
-      $("slotBadge").textContent = "Process exited";
+      $("statusHumanSub").textContent = "llama-server stopped unexpectedly — review Server Logs or check Engine & Runtime.";
+      $("slotBadge").textContent = "Action needed";
     } else {
+      $("statusHumanSub").textContent = "Select a model preset on the right and click Start AI Server to run privately offline.";
       $("slotBadge").textContent = "Standby";
     }
 
@@ -316,7 +388,7 @@
     if (s.uptimeSec != null && effectiveStatus !== "stopped" && effectiveStatus !== "error") {
       metaBits.push(`Up ${fmtUptime(s.uptimeSec)}`);
     }
-    $("uptimeInline").textContent = metaBits.join("  ·  ");
+    $("uptimeInline").textContent = metaBits.join(" · ");
 
     const pills = [];
     const activePresetObj = state.presets.find((p) => p.id === (s.activePreset || state.selectedPresetId));
@@ -324,12 +396,12 @@
     if (s.quantization) pills.push(`<span class="spec-pill">${escHtml(s.quantization)}</span>`);
     else if (activePresetObj && activePresetObj.badge) pills.push(`<span class="spec-pill">${escHtml(activePresetObj.badge)}</span>`);
     const ctxVal = s.context || s.configuredContext;
-    if (ctxVal) pills.push(`<span class="spec-pill mono">${fmtInt(ctxVal)} ctx</span>`);
+    if (ctxVal) pills.push(`<span class="spec-pill mono">${fmtInt(ctxVal)} context</span>`);
     if (effectiveStatus === "ready" || effectiveStatus === "generating") {
       const m = s.modalities || {};
       if (m.vision) pills.push(`<span class="spec-pill cap">Vision</span>`);
       if (m.video) pills.push(`<span class="spec-pill cap">Video</span>`);
-      if (m.tools) pills.push(`<span class="spec-pill cap">Tools</span>`);
+      if (m.tools) pills.push(`<span class="spec-pill cap">Tool Use</span>`);
       if (m.reasoning) pills.push(`<span class="spec-pill cap">Reasoning</span>`);
     } else if (activePresetObj) {
       if (activePresetObj.sizeGB) pills.push(`<span class="spec-pill mono">${activePresetObj.sizeGB} GB</span>`);
@@ -342,11 +414,11 @@
     btnPower.disabled = state.busyPower;
     if (!running) {
       btnPower.classList.remove("stop");
-      $("btnPowerLabel").textContent = "Launch Server";
+      $("btnPowerLabel").textContent = "Start AI Server";
       $("btnPowerIcon").innerHTML = `<polygon points="6 3 20 12 6 21 6 3" fill="currentColor" stroke="none"/>`;
     } else {
       btnPower.classList.add("stop");
-      $("btnPowerLabel").textContent = effectiveStatus === "loading" ? "Abort Launch" : "Stop Server";
+      $("btnPowerLabel").textContent = effectiveStatus === "loading" ? "Cancel Load" : "Stop Server";
       $("btnPowerIcon").innerHTML = `<rect x="5" y="5" width="14" height="14" rx="2" fill="currentColor" stroke="none"/>`;
     }
 
@@ -355,8 +427,16 @@
     btnRestart.disabled = state.busyPower;
     btnRestart.classList.toggle("highlight", !!s.pendingRestart);
     $("btnRestartLabel").textContent = s.pendingRestart ? "Restart & Apply" : "Restart";
-
     $("btnChat").disabled = !(effectiveStatus === "ready" || effectiveStatus === "generating");
+
+    // Chat welcome offline CTA
+    const cwOff = $("cwOfflineCta");
+    if (cwOff) cwOff.classList.toggle("hidden", effectiveStatus === "ready" || effectiveStatus === "generating" || effectiveStatus === "loading");
+    if ($("cwTitle")) {
+      $("cwTitle").textContent = (effectiveStatus === "ready" || effectiveStatus === "generating")
+        ? `Chatting privately with ${s.model || "your local AI"}`
+        : "Welcome to ForgeLlama Studio";
+    }
 
     // Staged loading bar
     const loadStrip = $("loadStrip");
@@ -374,31 +454,33 @@
       });
     }
 
+    updateReadinessCard(s, effectiveStatus);
     renderAlertStrip(s, effectiveStatus);
     renderEngineStrip(s);
 
-    // Telemetry 1: Throughput
+    // Telemetry 1: Generation Speed (with plain-English words/sec!)
     const liveTps = s.tokensPerSec || state.clientTps;
     const livePrefill = s.promptTokensPerSec || state.clientPrefill;
     if (liveTps && liveTps > 0) {
+      const wordsPerSec = Math.max(1, Math.round(Number(liveTps) * 0.75));
       $("mTps").innerHTML = `${Number(liveTps).toFixed(1)}<span class="mc-unit">tok/s</span>`;
-      $("mTpsSub").textContent = effectiveStatus === "generating" ? "Streaming tokens" : "Last decode speed";
+      $("mTpsSub").textContent = `≈ ${wordsPerSec} words/sec · ${effectiveStatus === "generating" ? "Writing now" : "Last reply"}`;
     } else {
       $("mTps").innerHTML = `—<span class="mc-unit">tok/s</span>`;
       $("mTpsSub").textContent = (effectiveStatus === "ready")
-        ? (s.metricsEnabled ? "Ready · waiting for prompt" : "Run Benchmark or Restart for /metrics")
-        : "Server offline";
+        ? "Send a prompt below to measure speed"
+        : "Server on standby";
     }
     const tagMet = $("tagMetrics");
     if (effectiveStatus === "generating") { tagMet.textContent = "Streaming"; tagMet.className = "mc-tag live"; }
-    else if (s.metricsEnabled) { tagMet.textContent = "/metrics"; tagMet.className = "mc-tag live"; }
-    else if (effectiveStatus === "ready") { tagMet.textContent = "Bench / Log"; tagMet.className = "mc-tag"; }
+    else if (s.metricsEnabled) { tagMet.textContent = "Live"; tagMet.className = "mc-tag live"; }
+    else if (effectiveStatus === "ready") { tagMet.textContent = "Ready"; tagMet.className = "mc-tag"; }
     else { tagMet.textContent = "Standby"; tagMet.className = "mc-tag"; }
-    $("mTpsFootLeft").textContent = livePrefill ? `Prefill: ${Number(livePrefill).toFixed(1)} tok/s` : "Prefill: —";
-    $("mTpsFootRight").textContent = `Total: ${fmtInt(s.totalTokens || 0)} tok`;
+    $("mTpsFootLeft").textContent = livePrefill ? `Prompt read: ${Number(livePrefill).toFixed(0)} tok/s` : "Prompt read: —";
+    $("mTpsFootRight").textContent = `${fmtInt(s.totalTokens || 0)} tokens`;
     renderSparkline($("sparkTps"), (s.history && s.history.tps) || [], "#34d399", null);
 
-    // Telemetry 2: VRAM
+    // Telemetry 2: GPU Memory (VRAM)
     if (s.vramTotalMiB) {
       const usedGB = (s.vramUsedMiB || 0) / 1024;
       const totGB = s.vramTotalMiB / 1024;
@@ -408,15 +490,16 @@
       $("mVramPct").textContent = `${Math.round(pct)}%`;
       $("mGpuName").textContent = shortGpuName(s.gpuName);
       $("mVramFree").textContent = `${fmtInt(freeMiB)} MiB free`;
-      $("mVramMiB").textContent = `${fmtInt(s.vramUsedMiB)} MiB`;
+      $("mVramMiB").textContent = s.unifiedMemory ? "Unified" : `${fmtInt(s.vramUsedMiB)} MiB`;
       setBar("barVram", pct, 88, 95);
       renderSparkline($("sparkVram"), (s.history && s.history.vram) || [], pct >= 95 ? "#f87171" : "#818cf8", 100);
     } else {
       $("mVram").innerHTML = `—<span class="mc-unit">GB</span>`;
-      $("mGpuName").textContent = "No NVIDIA GPU detected";
+      $("mGpuName").textContent = "Running on CPU";
     }
 
-    // Telemetry 3: GPU Compute
+    // Telemetry 3: GPU Load & Temp
+    $("mGpuBackendLbl").textContent = `${(s.gpuBackend || "CPU").toUpperCase()} Compute`;
     if (s.gpuUtil != null) {
       const util = Math.max(0, Math.min(100, Math.round(s.gpuUtil)));
       $("mGpuUtil").innerHTML = `${util}<span class="mc-unit">%</span>`;
@@ -427,13 +510,13 @@
       renderSparkline($("sparkGpu"), (s.history && s.history.gpu) || [], "#38bdf8", 100);
     }
 
-    // Telemetry 4: Host RAM & CPU
+    // Telemetry 4: System RAM & CPU
     if (s.ramTotalGB) {
       const rPct = Math.min(100, (s.ramUsedGB / s.ramTotalGB) * 100);
       $("mRam").innerHTML = `${Number(s.ramUsedGB).toFixed(1)}<span class="mc-unit">/ ${Number(s.ramTotalGB).toFixed(1)} GB</span>`;
       $("mCpuName").textContent = s.cpuName || "Host CPU";
       $("mCpuBadge").textContent = `CPU ${Math.round(s.cpuUtil || 0)}%`;
-      $("mServerRam").textContent = s.serverRamGB ? `Server RSS: ${Number(s.serverRamGB).toFixed(2)} GB` : "Server RSS: —";
+      $("mServerRam").textContent = s.serverRamGB ? `AI Process: ${Number(s.serverRamGB).toFixed(1)} GB` : "AI Process: —";
       $("mRamPct").textContent = `${Math.round(rPct)}%`;
       setBar("barRam", rPct, 82, 92);
       renderSparkline($("sparkRam"), (s.history && s.history.cpu) || [], "#a78bfa", 100);
@@ -457,7 +540,7 @@
       strip.classList.remove("hidden");
       strip.dataset.kind = "warn";
       $("alertIcon").textContent = "!";
-      $("alertText").textContent = "ForgeLlama Studio background service is not reachable on this port. Click Reconnect to auto-discover or wake it.";
+      $("alertText").textContent = "ForgeLlama Studio background service is not reachable. Click Reconnect to auto-discover or wake it.";
       actions.innerHTML = `<button class="mini-btn accent" id="alWakeBackend">Reconnect / Wake</button>`;
       $("alWakeBackend").onclick = async () => {
         const ok = (await discoverLiveBackend()) || (await wakeBackendService());
@@ -471,8 +554,8 @@
       strip.dataset.kind = "error";
       $("alertIcon").textContent = "!";
       $("alertText").textContent = s.lastError;
-      actions.innerHTML = `<button class="mini-btn" id="alViewLog">View Console</button><button class="mini-btn" id="alDismissErr">Dismiss</button>`;
-      $("alViewLog").onclick = () => switchTab("console");
+      actions.innerHTML = `<button class="mini-btn" id="alViewLog">View Logs</button><button class="mini-btn" id="alDismissErr">Dismiss</button>`;
+      $("alViewLog").onclick = () => switchView("console");
       $("alDismissErr").onclick = async () => { await apiFetch("/api/clear-error", { method: "POST" }, true); await pollStatus(); };
       return;
     }
@@ -488,7 +571,7 @@
       strip.classList.remove("hidden");
       strip.dataset.kind = "info";
       $("alertIcon").textContent = "↻";
-      $("alertText").textContent = "Configuration or preset changed while server is running. Restart to apply the new launch flags.";
+      $("alertText").textContent = "Model or tuning settings changed while server is running. Restart to apply your updates.";
       actions.innerHTML = `<button class="mini-btn accent" id="alRestartNow">Restart &amp; Apply</button>`;
       $("alRestartNow").onclick = restartServer;
       return;
@@ -496,6 +579,7 @@
     strip.classList.add("hidden");
   }
 
+  /* ---------- Engine & Runtime Manager ---------- */
   function renderEngineStrip(s) {
     const strip = $("engineStrip");
     if (!strip) return;
@@ -504,7 +588,7 @@
     const missingCudart = !!doc.missingCudart;
     const needStrip = !s.serverExists || eng.installing || missingCudart;
     strip.classList.toggle("hidden", !needStrip);
-    if (eng.installing && state.activeTab === "models" && state.modelsSub === "engine") {
+    if (eng.installing && state.activeView === "engine") {
       renderEngineLiveCard(eng);
     }
     if (!needStrip) return;
@@ -531,15 +615,15 @@
       btn.onclick = () => installEngine({});
     } else if (missingCudart) {
       $("engTitle").textContent = "Missing NVIDIA CUDA Runtime (cudart + cuBLAS DLLs)";
-      $("engSub").textContent = `Detected ggml-cuda without companion cudart libraries. Click to download & repair (${eng.variant || "win-cuda-12.4-x64"}).`;
+      $("engSub").textContent = `Detected ggml-cuda without companion cudart libraries. Click to repair (${eng.variant || "win-cuda-12.4-x64"}).`;
       progWrap.classList.add("hidden");
       if (btnCancel) btnCancel.classList.add("hidden");
       btn.disabled = false;
       btn.textContent = "Repair CUDA Runtime";
       btn.onclick = () => installEngine({ cudartOnly: true });
     } else {
-      $("engTitle").textContent = "Local llama.cpp engine not found";
-      const cudaNote = (eng.variant || "").includes("cuda") ? " (includes llama.cpp + NVIDIA cudart runtime)" : "";
+      $("engTitle").textContent = "Local llama.cpp engine not installed yet";
+      const cudaNote = (eng.variant || "").includes("cuda") ? " (bundles llama.cpp + NVIDIA cudart runtime)" : "";
       $("engSub").textContent = `Auto-detected compatible stack: ${eng.variant || "native"}${cudaNote}.`;
       progWrap.classList.add("hidden");
       if (btnCancel) btnCancel.classList.add("hidden");
@@ -561,10 +645,7 @@
   function renderEngineLiveCard(eng) {
     const liveCard = $("engLiveCard");
     if (!liveCard) return;
-    if (!eng || !eng.installing) {
-      liveCard.classList.add("hidden");
-      return;
-    }
+    if (!eng || !eng.installing) { liveCard.classList.add("hidden"); return; }
     liveCard.classList.remove("hidden");
     $("engLiveStage").textContent = eng.stage || "Installing llama.cpp runtime…";
     const spd = eng.speedMBps > 0 ? ` · ${Number(eng.speedMBps).toFixed(1)} MB/s` : "";
@@ -578,7 +659,6 @@
     if (!eng) return;
     const doc = eng.doctor || {};
 
-    // Compatibility header
     const gpuName = eng.gpuName || (state.status && state.status.gpuName) || "CPU-Only System";
     $("engGpuHeadline").textContent = `${shortGpuName(gpuName)} · Compatible Stack: ${eng.variant || "native"}`;
     const pill = $("engCompatPill");
@@ -586,14 +666,14 @@
       pill.textContent = "⚠ CUDA Runtime Missing";
       pill.className = "pill fit-large";
     } else if (doc.healthy) {
-      pill.textContent = eng.updateAvailable ? `✓ Healthy · Update ${eng.latestTag} Ready` : "✓ Runtime Verified";
+      pill.textContent = eng.updateAvailable ? `✓ Healthy · Update ${eng.latestTag} Available` : "✓ Runtime Verified";
       pill.className = "pill fit-gpu";
     } else {
       pill.textContent = "Setup Required";
       pill.className = "pill partial";
     }
 
-    const cudaTxt = eng.cudaMaxVer ? `Driver ${eng.gpuDriver || ""} supports up to CUDA ${eng.cudaMaxVer}. ` : "";
+    const cudaTxt = eng.cudaMaxVer ? `NVIDIA Driver ${eng.gpuDriver || ""} supports up to CUDA ${eng.cudaMaxVer}. ` : "";
     $("engCompatSub").textContent = `${cudaTxt}ForgeLlama automatically pairs llama.cpp with matching GPU/CUDA runtime libraries and checks compatibility before install.`;
 
     const hwChips = [];
@@ -605,7 +685,6 @@
 
     renderEngineLiveCard(eng);
 
-    // Doctor panel
     $("engDocPath").textContent = doc.installed
       ? `${doc.binaryPath}${doc.installedBuild ? " · " + doc.installedBuild : ""}${doc.compilerInfo ? " · " + doc.compilerInfo : ""}`
       : `Target path: ${eng.path || "Managed engine folder"} (not installed yet)`;
@@ -621,8 +700,7 @@
     }
 
     const checksGrid = $("engChecksGrid");
-    const checks = toArr(doc.components);
-    checksGrid.innerHTML = checks.map((c) => {
+    checksGrid.innerHTML = toArr(doc.components).map((c) => {
       const cls = c.present ? "ok" : (c.required ? "miss-req" : "opt");
       const icon = c.present ? "✓" : (c.required ? "✗" : "·");
       return `
@@ -636,12 +714,11 @@
       `;
     }).join("");
 
-    // Official release catalog
     $("engLatestTag").textContent = eng.latestTag ? `Release ${eng.latestTag}` : "Offline";
     const grid = $("engVariantsGrid");
     const vars = toArr(eng.variants);
     if (vars.length === 0) {
-      grid.innerHTML = `<div class="log-empty">Could not load upstream ggml-org/llama.cpp release catalog. Click <strong>Re-check</strong> when online.</div>`;
+      grid.innerHTML = `<div class="log-empty">Could not load upstream ggml-org/llama.cpp release catalog. Click <strong>Re-check Health</strong> when online.</div>`;
       return;
     }
 
@@ -688,7 +765,7 @@
       }, true);
       const j = await r.json();
       if (!j.ok) toast(j.error || "Could not start engine install");
-      else toast(payload.cudartOnly ? "Downloading & repairing NVIDIA CUDA Runtime (cudart)…" : "Downloading complete official llama.cpp runtime stack…");
+      else toast(payload.cudartOnly ? "Downloading & repairing NVIDIA CUDA Runtime (cudart)…" : "Downloading official llama.cpp runtime stack…");
       await pollStatus();
       await loadEngineStatus();
     } catch {
@@ -729,7 +806,7 @@
     if (hw.gpuName) chips.push(`<span class="adv-spec-chip">${escHtml(shortGpuName(hw.gpuName))} · ${hw.vramTotalGB} GB</span>`);
     chips.push(`<span class="adv-spec-chip">RAM ${hw.ramTotalGB} GB</span>`);
     chips.push(`<span class="adv-spec-chip">${hw.cpuCores}T ${escHtml(hw.cpuName || "CPU")}</span>`);
-    chips.push(`<span class="adv-spec-chip">GPU Fit ≤ ${hw.fastGpuBudgetGB} GB</span>`);
+    chips.push(`<span class="adv-spec-chip">100% GPU Fit ≤ ${hw.fastGpuBudgetGB} GB</span>`);
     $("advSpecs").innerHTML = chips.join("");
 
     const recs = toArr(rep.recommendations).filter((item) => {
@@ -742,7 +819,7 @@
 
     const grid = $("advGrid");
     if (recs.length === 0) {
-      grid.innerHTML = `<div class="log-empty" style="grid-column:span 2;">No models match this filter. Toggle "Show models exceeding memory" to view all catalog models.</div>`;
+      grid.innerHTML = `<div class="log-empty" style="grid-column:span 2;">No models match this filter. Toggle "Show models larger than my memory" to view all catalog models.</div>`;
       return;
     }
 
@@ -768,16 +845,16 @@
         </div>
         <div class="adv-foot-bar" title="${escHtml(m.memoryNote)}"><i style="width:${m.footprintPct}%"></i></div>
         <div class="adv-c-foot">
-          <div class="adv-c-quant">Best quant: <strong>${escHtml(m.recommendedQuant)}</strong> (${m.sizeGB} GB) · ${escHtml(m.memoryNote)}</div>
+          <div class="adv-c-quant">Best size: <strong>${escHtml(m.recommendedQuant)}</strong> (${m.sizeGB} GB) · ${escHtml(m.memoryNote)}</div>
           ${m.installed
             ? `<button class="mini-btn ok btn-adv-open">✓ Installed</button>`
-            : `<button class="mini-btn accent btn-adv-open">Get Model →</button>`}
+            : `<button class="mini-btn accent btn-adv-open">Download →</button>`}
         </div>
       `;
       card.querySelector(".btn-adv-open").onclick = () => {
         state.hfHighlightQuant = m.quantMatch || m.recommendedQuant || "";
         $("hfQuery").value = m.repoId;
-        switchModelsSub("hub");
+        switchView("hub");
         searchHf(m.repoId);
         loadHfRepo(m.repoId);
       };
@@ -837,7 +914,7 @@
   /* ---------- Console ---------- */
   function classifyLine(line) {
     const l = line.toLowerCase();
-    if (line.startsWith("[launcher]") || line.startsWith("[forge]")) return "sys";
+    if (line.startsWith("[launcher]") || line.startsWith("[forge]") || line.startsWith("[forgellama]")) return "sys";
     if (/error|failed|fatal|panic|oom|invalid argument|exception/.test(l)) return "err";
     if (/warn/.test(l)) return "warn";
     if (/eval time|tokens per second|prompt eval|ms per token|slot.*print_timing|tg\s*=/.test(l)) return "perf";
@@ -851,7 +928,6 @@
     const lines = state.logRaw ? state.logRaw.split(/\r?\n/).filter((l) => l.length > 0) : [];
     let errCount = 0;
     const query = state.logQuery.trim().toLowerCase();
-
     const filtered = [];
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i];
@@ -863,22 +939,19 @@
       if (query && !line.toLowerCase().includes(query)) continue;
       filtered.push({ line, cls });
     }
-
     const badge = $("badgeConsoleErr");
     badge.textContent = String(errCount);
     badge.classList.toggle("hidden", errCount === 0);
     $("logCount").textContent = `${filtered.length} ${filtered.length === 1 ? "line" : "lines"}`;
-
     if (filtered.length === 0) {
-      vp.innerHTML = `<div class="log-empty">${lines.length === 0 ? "No log output yet. Launch llama-server to attach live kernel logging." : "No log lines match the active filter."}</div>`;
+      vp.innerHTML = `<div class="log-empty">${lines.length === 0 ? "No log output yet. Start your AI server to capture live logs." : "No log lines match your active filter."}</div>`;
       return;
     }
-
     vp.innerHTML = filtered.map((item) => `<div class="log-line ${item.cls}">${escHtml(item.line)}</div>`).join("");
     if (state.autoScroll) vp.scrollTop = vp.scrollHeight;
   }
 
-  /* ---------- Models Library & Safe Delete ---------- */
+  /* ---------- My Models Library & 1-Click Load & Launch ---------- */
   async function loadLocalModels() {
     try {
       const r = await apiFetch("/api/models", { cache: "no-store" }, false);
@@ -886,15 +959,19 @@
       const j = await r.json();
       state.localModels = toArr(j.models);
       $("localModelCount").textContent = String(state.localModels.length);
-      $("diskSpacePill").textContent = `${j.drive || "Disk"} · ${Number(j.diskFreeGB || 0).toFixed(1)} GB free`;
+      const diskTxt = `${j.drive || "Disk"} · ${Number(j.diskFreeGB || 0).toFixed(1)} GB free`;
+      ["diskSpacePill", "diskSpacePillAdv", "diskSpacePillLocal"].forEach((id) => {
+        if ($(id)) $(id).textContent = diskTxt;
+      });
       renderLocalModels();
+      if (state.status) updateReadinessCard(state.status, state.status.status || "stopped");
     } catch {}
   }
 
   function renderLocalModels() {
     const box = $("localModelsList");
     if (state.localModels.length === 0) {
-      box.innerHTML = `<div class="log-empty">No GGUF models found in model directory. Switch to <strong>Hugging Face Hub</strong> to download your first model.</div>`;
+      box.innerHTML = `<div class="log-empty">No GGUF models found in your models folder yet. Open <strong>Hardware Advisor</strong> or <strong>Discover Models</strong> to download your first model in one click.</div>`;
       return;
     }
     box.innerHTML = "";
@@ -904,10 +981,10 @@
 
       const pills = [];
       if (m.quantization) pills.push(`<span class="pill quant">${escHtml(m.quantization)}</span>`);
-      if (m.inUse) pills.push(`<span class="pill live">● Loaded in Server</span>`);
+      if (m.inUse) pills.push(`<span class="pill live">● Currently Loaded</span>`);
       if (m.kind === "mmproj") pills.push(`<span class="pill vision">Vision Projector</span>`);
-      if (m.kind === "partial") pills.push(`<span class="pill partial">Incomplete .part</span>`);
-      if (m.shardCount > 1) pills.push(`<span class="pill quant">${m.shardCount}/${m.expectedShards} shards</span>`);
+      if (m.kind === "partial") pills.push(`<span class="pill partial">Incomplete Download</span>`);
+      if (m.shardCount > 1) pills.push(`<span class="pill quant">${m.shardCount}/${m.expectedShards} parts</span>`);
 
       const matchingPreset = state.presets.find((p) => p.primaryFile && p.primaryFile.toLowerCase() === String(m.id || "").toLowerCase());
       const canUse = m.kind === "model" && matchingPreset && !m.inUse;
@@ -922,24 +999,39 @@
         </div>
         <div class="lc-right">
           <span class="lc-size">${Number(m.sizeGB || 0).toFixed(2)} GB</span>
-          ${canUse ? `<button class="mini-btn accent btn-use-model">Use</button>` : ""}
+          ${canUse ? `<button class="mini-btn btn-use-model" title="Select as active preset without restarting">Select</button>` : ""}
+          ${canUse ? `<button class="mini-btn accent btn-launch-model" title="Select and start/switch AI server to this model">Load &amp; Launch</button>` : ""}
           <button class="mini-btn danger btn-del-model">Delete</button>
         </div>
       `;
 
-      const btnUse = card.querySelector(".btn-use-model");
-      if (btnUse && matchingPreset) {
-        btnUse.onclick = async () => {
-          state.selectedPresetId = matchingPreset.id;
-          $("cfgFlags").value = matchingPreset.flags;
-          syncControlsFromFlags(matchingPreset.flags);
-          renderPresetCards();
-          renderPresetDropdown();
+      const applyPreset = async (launchNow) => {
+        state.selectedPresetId = matchingPreset.id;
+        $("cfgFlags").value = matchingPreset.flags;
+        syncControlsFromFlags(matchingPreset.flags);
+        renderPresetCards();
+        renderPresetDropdown();
+        if (launchNow) {
+          const st = (state.status && state.status.status) || "stopped";
+          const running = st === "ready" || st === "generating" || st === "loading";
+          if (running) {
+            if (!window.confirm(`Switch active AI server to "${matchingPreset.name}"? This will restart the current model.`)) return;
+            await saveConfig(true);
+          } else {
+            const saved = await saveConfig(false);
+            if (saved) await togglePower();
+          }
+          switchView("overview");
+        } else {
           await saveConfig(false);
-          toast(`Active preset set to ${matchingPreset.name}`);
-        };
-      }
+          toast(`Selected preset: ${matchingPreset.name}`);
+        }
+      };
 
+      const btnUse = card.querySelector(".btn-use-model");
+      if (btnUse && matchingPreset) btnUse.onclick = () => applyPreset(false);
+      const btnLaunch = card.querySelector(".btn-launch-model");
+      if (btnLaunch && matchingPreset) btnLaunch.onclick = () => applyPreset(true);
       card.querySelector(".btn-del-model").onclick = () => openDeleteModal(m);
       box.appendChild(card);
     });
@@ -985,14 +1077,11 @@
     }
   }
 
-  /* ---------- Download Queue UI ---------- */
+  /* ---------- Downloads Queue ---------- */
   function renderDownloadsQueue() {
     const qBox = $("dlQueue");
     const list = $("dlQueueList");
-    if (!state.downloads || state.downloads.length === 0) {
-      qBox.classList.add("hidden");
-      return;
-    }
+    if (!state.downloads || state.downloads.length === 0) { qBox.classList.add("hidden"); return; }
     qBox.classList.remove("hidden");
     list.innerHTML = "";
     state.downloads.forEach((job) => {
@@ -1001,27 +1090,17 @@
       const pct = Math.max(0, Math.min(100, Number(job.progressPct || 0)));
       const barCls = job.status === "completed" ? "dl-bar done" : job.status === "error" ? "dl-bar err" : "dl-bar";
       let statLine = "";
-      if (job.status === "downloading") {
-        statLine = `${fmtBytes(job.downloadedBytes)} / ${fmtBytes(job.totalBytes)} (${pct.toFixed(1)}%) · ${Number(job.speedMBps || 0).toFixed(1)} MB/s · ETA ${fmtEta(job.etaSec)}`;
-      } else if (job.status === "queued") {
-        statLine = "Queued…";
-      } else if (job.status === "paused") {
-        statLine = `Paused at ${pct.toFixed(1)}% (${fmtBytes(job.downloadedBytes)} / ${fmtBytes(job.totalBytes)})`;
-      } else if (job.status === "completed") {
-        statLine = `Completed · ${fmtBytes(job.totalBytes)}`;
-      } else if (job.status === "cancelled") {
-        statLine = "Cancelled";
-      } else {
-        statLine = "Error";
-      }
+      if (job.status === "downloading") statLine = `${fmtBytes(job.downloadedBytes)} / ${fmtBytes(job.totalBytes)} (${pct.toFixed(1)}%) · ${Number(job.speedMBps || 0).toFixed(1)} MB/s · ETA ${fmtEta(job.etaSec)}`;
+      else if (job.status === "queued") statLine = "Queued…";
+      else if (job.status === "paused") statLine = `Paused at ${pct.toFixed(1)}% (${fmtBytes(job.downloadedBytes)} / ${fmtBytes(job.totalBytes)})`;
+      else if (job.status === "completed") statLine = `Completed · ${fmtBytes(job.totalBytes)}`;
+      else if (job.status === "cancelled") statLine = "Cancelled";
+      else statLine = "Error";
 
       const shardTxt = job.totalFiles > 1 ? ` · File ${job.currentFile}/${job.totalFiles}` : "";
       let btns = "";
-      if (job.status === "downloading" || job.status === "queued") {
-        btns = `<button class="mini-btn" data-act="pause">Pause</button><button class="mini-btn danger" data-act="cancel">Cancel</button>`;
-      } else if (job.status === "paused" || job.status === "error") {
-        btns = `<button class="mini-btn accent" data-act="resume">Resume</button><button class="mini-btn danger" data-act="cancel">Cancel</button>`;
-      }
+      if (job.status === "downloading" || job.status === "queued") btns = `<button class="mini-btn" data-act="pause">Pause</button><button class="mini-btn danger" data-act="cancel">Cancel</button>`;
+      else if (job.status === "paused" || job.status === "error") btns = `<button class="mini-btn accent" data-act="resume">Resume</button><button class="mini-btn danger" data-act="cancel">Cancel</button>`;
 
       el.innerHTML = `
         <div class="dl-row">
@@ -1038,7 +1117,6 @@
         <div class="${barCls}"><i style="width:${pct}%"></i></div>
         ${job.error ? `<div class="dl-err">${escHtml(job.error)}</div>` : ""}
       `;
-
       el.querySelectorAll("[data-act]").forEach((b) => {
         b.onclick = async () => {
           await apiFetch("/api/downloads/action", {
@@ -1063,18 +1141,13 @@
     try {
       const r = await apiFetch(`/api/hf/search?q=${encodeURIComponent(q)}&sort=${encodeURIComponent(sort)}`, { cache: "no-store" }, false);
       const j = await r.json();
-      if (!j.ok) {
-        box.innerHTML = `<div class="log-empty">${escHtml(j.error || "Search failed")}</div>`;
-        return;
-      }
+      if (!j.ok) { box.innerHTML = `<div class="log-empty">${escHtml(j.error || "Search failed")}</div>`; return; }
       state.hfResults = toArr(j.items);
       state.hfLoadedOnce = true;
       renderHfResults();
-      if (state.hfResults.length > 0 && !state.hfSelectedRepo) {
-        loadHfRepo(state.hfResults[0].id);
-      }
+      if (state.hfResults.length > 0 && !state.hfSelectedRepo) loadHfRepo(state.hfResults[0].id);
     } catch {
-      box.innerHTML = `<div class="log-empty">Could not reach Hugging Face API.</div>`;
+      box.innerHTML = `<div class="log-empty">Could not reach Hugging Face API. Check your internet connection.</div>`;
     }
   }
 
@@ -1111,10 +1184,7 @@
     try {
       const r = await apiFetch(`/api/hf/repo?repo=${encodeURIComponent(repoId)}`, { cache: "no-store" }, false);
       const j = await r.json();
-      if (!j.ok) {
-        det.innerHTML = `<div class="log-empty">${escHtml(j.error || "Could not load repository")}</div>`;
-        return;
-      }
+      if (!j.ok) { det.innerHTML = `<div class="log-empty">${escHtml(j.error || "Could not load repository")}</div>`; return; }
       state.hfRepoData = j;
       renderHfDetail(j);
     } catch {
@@ -1131,7 +1201,7 @@
       <div class="hf-mmproj-bar">
         <label>
           <input type="checkbox" id="chkIncludeMmproj" checked>
-          <span>Include Vision Projector (mmproj)</span>
+          <span>Include Vision Projector (mmproj — enables image understanding)</span>
         </label>
         <select id="selMmproj">
           ${mmprojs.map((m, idx) => `<option value="${idx}">${escHtml(m.fileName)} (${m.sizeMB} MB${m.installed ? " · installed" : m.saveAs !== m.fileName ? " → " + m.saveAs : ""})</option>`).join("")}
@@ -1143,19 +1213,18 @@
       <div class="hf-det-head">
         <div>
           <div class="hf-det-title">${escHtml(repo.id)}</div>
-          <div class="hf-det-sub">↓ ${fmtCompact(repo.downloads)} · ♥ ${fmtCompact(repo.likes)} · Host: ${repo.vramTotalGB || 0} GB VRAM / ${repo.ramTotalGB || 0} GB RAM · ${repo.diskFreeGB || 0} GB disk free</div>
+          <div class="hf-det-sub">↓ ${fmtCompact(repo.downloads)} · ♥ ${fmtCompact(repo.likes)} · Your PC: ${repo.vramTotalGB || 0} GB VRAM / ${repo.ramTotalGB || 0} GB RAM · ${repo.diskFreeGB || 0} GB free</div>
         </div>
         <button class="mini-btn" id="btnOpenHfLink">Open on HF ↗</button>
       </div>
       ${mmBarHtml}
       <div class="quant-list" id="hfQuantList"></div>
     `;
-
     $("btnOpenHfLink").onclick = () => window.open(repo.url, "_blank", "noopener");
 
     const qList = $("hfQuantList");
     if (quants.length === 0) {
-      qList.innerHTML = `<div class="log-empty">No standalone GGUF model weights were found in this repository.</div>`;
+      qList.innerHTML = `<div class="log-empty">No standalone GGUF weights were found in this repository.</div>`;
       return;
     }
 
@@ -1207,13 +1276,8 @@
               })
             }, true);
             const res = await resp.json();
-            if (!res.ok) {
-              toast(res.error || "Could not start download");
-              btnDl.disabled = false;
-            } else {
-              toast(`Downloading ${q.displayName}…`);
-              await pollDownloads();
-            }
+            if (!res.ok) { toast(res.error || "Could not start download"); btnDl.disabled = false; }
+            else { toast(`Downloading ${q.displayName}…`); await pollDownloads(); }
           } catch {
             toast("Download request failed");
             btnDl.disabled = false;
@@ -1250,9 +1314,7 @@
         $("tokenModal").classList.add("hidden");
         await loadTokenStatus();
       }
-    } catch {
-      toast("Could not save token");
-    }
+    } catch { toast("Could not save token"); }
   }
 
   /* ---------- Server Actions ---------- */
@@ -1268,13 +1330,13 @@
       const j = await r.json();
       if (j.warning) toast(j.warning);
       else if (!j.ok && j.error) toast(j.error);
-      else toast(running ? "Server stopped" : "Launching llama-server…");
+      else toast(running ? "AI server stopped" : "Starting AI server…");
       if (!running) { state.clientTps = null; state.clientPrefill = null; }
       await pollStatus();
       await pollLog();
       await loadLocalModels();
     } catch {
-      toast("ForgeLlama background service is offline — click Reconnect / Wake or relaunch ForgeLlama Studio");
+      toast("ForgeLlama background service is offline — click Reconnect / Wake");
     } finally {
       state.busyPower = false;
       $("btnPower").disabled = false;
@@ -1287,13 +1349,13 @@
     state.busyPower = true;
     $("btnPower").disabled = true;
     $("btnRestart").disabled = true;
-    toast("Restarting llama-server…");
+    toast("Restarting AI server…");
     try {
       const r = await apiFetch("/api/restart", { method: "POST" }, true);
       const j = await r.json();
       if (j.warning) toast(j.warning);
       else if (!j.ok && j.error) toast(j.error);
-      else toast("Server restarting with updated configuration");
+      else toast("Server restarting with updated settings");
       state.clientTps = null;
       state.clientPrefill = null;
       await pollStatus();
@@ -1308,11 +1370,8 @@
     }
   }
 
-  /* ---------- Presets & Two-Way Flag Studio ---------- */
-  function readFlagVal(flags, regex) {
-    const m = flags.match(regex);
-    return m ? m[1] : "";
-  }
+  /* ---------- Presets, Smart Profiles & Two-Way Flag Studio ---------- */
+  function readFlagVal(flags, regex) { const m = flags.match(regex); return m ? m[1] : ""; }
 
   function upsertFlag(flags, pattern, replacement) {
     if (pattern.test(flags)) {
@@ -1367,6 +1426,41 @@
     markConfigDirty(true);
   }
 
+  function applySmartProfile(profile) {
+    let f = $("cfgFlags").value;
+    if (profile === "speed") {
+      f = upsertFlag(f, /(^|\s)(?:-ngl|--n-gpu-layers)\s+\d+/, "-ngl 99");
+      f = upsertFlag(f, /(^|\s)(?:-fa|--flash-attn)\s+\S+/, "-fa on");
+      f = upsertFlag(f, /(^|\s)(?:-c|--ctx-size)\s+\d+/, "-c 16384");
+      f = upsertFlag(f, /(^|\s)(?:-ctk|--cache-type-k)\s+\S+/, "-ctk q8_0");
+      f = upsertFlag(f, /(^|\s)(?:-ctv|--cache-type-v)\s+\S+/, "-ctv q8_0");
+      toast("Applied ⚡ Max GPU Speed profile — click Save & Restart to apply");
+    } else if (profile === "balanced") {
+      f = upsertFlag(f, /(^|\s)(?:-ngl|--n-gpu-layers)\s+\d+/, "-ngl 99");
+      f = upsertFlag(f, /(^|\s)(?:-fa|--flash-attn)\s+\S+/, "-fa on");
+      f = upsertFlag(f, /(^|\s)(?:-c|--ctx-size)\s+\d+/, "-c 32000");
+      f = upsertFlag(f, /(^|\s)(?:-ctk|--cache-type-k)\s+\S+/, "-ctk q8_0");
+      f = upsertFlag(f, /(^|\s)(?:-ctv|--cache-type-v)\s+\S+/, "-ctv q8_0");
+      toast("Applied ⚖ Balanced 32K profile — click Save & Restart to apply");
+    } else if (profile === "context") {
+      f = upsertFlag(f, /(^|\s)(?:-ngl|--n-gpu-layers)\s+\d+/, "-ngl 99");
+      f = upsertFlag(f, /(^|\s)(?:-fa|--flash-attn)\s+\S+/, "-fa on");
+      f = upsertFlag(f, /(^|\s)(?:-c|--ctx-size)\s+\d+/, "-c 64000");
+      f = upsertFlag(f, /(^|\s)(?:-ctk|--cache-type-k)\s+\S+/, "-ctk q4_0");
+      f = upsertFlag(f, /(^|\s)(?:-ctv|--cache-type-v)\s+\S+/, "-ctv q4_0");
+      toast("Applied 📚 64K Long Context profile (Q4 KV compression)");
+    } else if (profile === "safe") {
+      f = upsertFlag(f, /(^|\s)(?:-fa|--flash-attn)\s+\S+/, "-fa on");
+      f = upsertFlag(f, /(^|\s)(?:-c|--ctx-size)\s+\d+/, "-c 8192");
+      f = upsertFlag(f, /(^|\s)(?:-ctk|--cache-type-k)\s+\S+/, "-ctk q4_0");
+      f = upsertFlag(f, /(^|\s)(?:-ctv|--cache-type-v)\s+\S+/, "-ctv q4_0");
+      toast("Applied 🛡 Low-VRAM Safe Mode (8K context + Q4 cache)");
+    }
+    $("cfgFlags").value = f;
+    syncControlsFromFlags(f);
+    markConfigDirty(true);
+  }
+
   function markConfigDirty(dirty) {
     state.configDirty = dirty;
     $("dotConfigDirty").classList.toggle("hidden", !dirty);
@@ -1379,7 +1473,6 @@
       state.config = j;
       state.presets = toArr(j.presets);
       state.selectedPresetId = j.activePreset || (state.presets[0] && state.presets[0].id) || "";
-
       $("cfgExe").value = j.llamaServer || "";
       $("cfgDir").value = j.modelDir || "";
       $("cfgFlags").value = j.flags || "";
@@ -1476,17 +1569,30 @@
     }
   }
 
-  /* ---------- Benchmark & Playground ---------- */
-  function renderSimpleMarkdown(text) {
+  /* ---------- Multi-Turn Chat & Speed Studio ---------- */
+  function renderRichMarkdown(text) {
     const escaped = escHtml(text);
-    const withBlocks = escaped.replace(/```(\w*)\n([\s\S]*?)```/g, (_, lang, code) => `<pre><code>${code}</code></pre>`);
+    const withBlocks = escaped.replace(/```(\w*)\n([\s\S]*?)```/g, (_, lang, code) =>
+      `<div class="code-wrap"><button type="button" class="code-copy" data-copy-code="1">Copy</button><pre><code>${code}</code></pre></div>`
+    );
     return withBlocks.replace(/`([^`\n]+)`/g, "<code>$1</code>");
+  }
+
+  function wireCodeCopyButtons(container) {
+    container.querySelectorAll("[data-copy-code]").forEach((btn) => {
+      if (btn.dataset.wired) return;
+      btn.dataset.wired = "1";
+      btn.onclick = () => {
+        const codeEl = btn.parentElement && btn.parentElement.querySelector("code");
+        if (codeEl) copyText(codeEl.textContent, "Code copied");
+      };
+    });
   }
 
   async function runBenchPrompt(promptText) {
     const s = state.status || {};
     if (s.status !== "ready" && s.status !== "generating") {
-      toast("Launch llama-server first to run a benchmark");
+      toast("Start your AI Server first to chat");
       return;
     }
     if (state.benchAbort) {
@@ -1496,10 +1602,58 @@
     }
     const prompt = (promptText || "").trim();
     if (!prompt) return;
+    $("benchPrompt").value = "";
 
     const port = s.port || 9931;
     const model = s.model || "local";
-    const maxTokens = parseInt($("benchMaxTok").value, 10) || 256;
+    const maxTokens = parseInt($("benchMaxTok").value, 10) || 512;
+    const sysText = ($("chatSystemPrompt") && $("chatSystemPrompt").value.trim()) || "";
+
+    $("chatWelcome").classList.add("hidden");
+    const msgWrap = $("chatMessages");
+    msgWrap.classList.remove("hidden");
+
+    // Append User bubble
+    const userRow = document.createElement("div");
+    userRow.className = "msg-row user";
+    userRow.innerHTML = `<div class="msg-bubble"><div class="msg-body">${escHtml(prompt)}</div></div>`;
+    msgWrap.appendChild(userRow);
+
+    // Append Assistant streaming card
+    const asstRow = document.createElement("div");
+    asstRow.className = "msg-row assistant";
+    asstRow.innerHTML = `
+      <div class="msg-bubble">
+        <div class="msg-role">
+          <span>${escHtml(model)}</span>
+          <button type="button" class="mini-btn btn-copy-msg" style="height:21px;font-size:10.5px;">Copy</button>
+        </div>
+        <details class="think-box hidden">
+          <summary>Thinking Process</summary>
+          <div class="think-content"></div>
+        </details>
+        <div class="msg-body">Thinking…</div>
+        <div class="msg-meta-bar">
+          <span class="mm-left">Streaming…</span>
+          <span class="mm-right"></span>
+        </div>
+      </div>
+    `;
+    msgWrap.appendChild(asstRow);
+    const thinkBox = asstRow.querySelector(".think-box");
+    const thinkEl = asstRow.querySelector(".think-content");
+    const bodyEl = asstRow.querySelector(".msg-body");
+    const metaLeft = asstRow.querySelector(".mm-left");
+    const metaRight = asstRow.querySelector(".mm-right");
+    const copyMsgBtn = asstRow.querySelector(".btn-copy-msg");
+
+    const streamBox = $("chatStream");
+    streamBox.scrollTop = streamBox.scrollHeight;
+
+    state.chatMessages.push({ role: "user", content: prompt });
+    const reqMessages = [];
+    if (sysText) reqMessages.push({ role: "system", content: sysText });
+    reqMessages.push(...state.chatMessages);
 
     const controller = new AbortController();
     state.benchAbort = controller;
@@ -1507,17 +1661,10 @@
     $("dotBenchLive").classList.remove("hidden");
     $("btnBenchSend").textContent = "Stop";
     $("btnBenchSend").classList.add("stop");
-    $("benchEmpty").classList.add("hidden");
-    $("benchThinkBox").classList.add("hidden");
-    $("benchThinkText").textContent = "";
-    $("benchAnswer").classList.remove("hidden");
-    $("benchAnswer").textContent = "";
 
     $("bTtft").textContent = "…";
     $("bPrefill").textContent = "…";
     $("bDecode").textContent = "…";
-    $("bTokens").textContent = "0";
-    $("bElapsed").textContent = "0.0s";
 
     const tStart = performance.now();
     let tFirst = null;
@@ -1535,7 +1682,7 @@
         signal: controller.signal,
         body: JSON.stringify({
           model,
-          messages: [{ role: "user", content: prompt }],
+          messages: reqMessages,
           max_tokens: maxTokens,
           stream: true,
           stream_options: { include_usage: true },
@@ -1565,9 +1712,7 @@
 
           if (obj.timings) serverTimings = obj.timings;
           if (obj.usage && obj.usage.completion_tokens) completionTokens = obj.usage.completion_tokens;
-
-          const choice = obj.choices && obj.choices[0];
-          const delta = choice && choice.delta;
+          const delta = obj.choices && obj.choices[0] && obj.choices[0].delta;
           if (!delta) continue;
 
           const now = performance.now();
@@ -1575,10 +1720,9 @@
             if (tFirst === null) { tFirst = now; $("bTtft").textContent = `${Math.round(tFirst - tStart)} ms`; }
             chunkCount++;
             thinkBuf += delta.reasoning_content;
-            $("benchThinkBox").classList.remove("hidden");
-            $("benchThinkText").textContent = thinkBuf;
+            thinkBox.classList.remove("hidden");
+            thinkEl.textContent = thinkBuf;
           }
-
           if (delta.content) {
             if (tFirst === null) { tFirst = now; $("bTtft").textContent = `${Math.round(tFirst - tStart)} ms`; }
             chunkCount++;
@@ -1592,27 +1736,24 @@
             }
             if (inThinkTag) {
               thinkBuf += piece;
-              $("benchThinkBox").classList.remove("hidden");
-              $("benchThinkText").textContent = thinkBuf;
+              thinkBox.classList.remove("hidden");
+              thinkEl.textContent = thinkBuf;
             } else if (piece) {
               answerBuf += piece;
-              $("benchAnswer").innerHTML = renderSimpleMarkdown(answerBuf);
+              bodyEl.innerHTML = renderRichMarkdown(answerBuf);
+              wireCodeCopyButtons(bodyEl);
             }
           }
 
-          const elapsedSec = (now - tStart) / 1000;
           const genSec = tFirst !== null ? Math.max(0.05, (now - tFirst) / 1000) : 0;
           const tokCount = (serverTimings && serverTimings.predicted_n) || completionTokens || chunkCount;
           const decTps = (serverTimings && serverTimings.predicted_per_second) || (genSec > 0 ? tokCount / genSec : 0);
           const preTps = (serverTimings && serverTimings.prompt_per_second) || 0;
-
-          $("bTokens").textContent = `${tokCount} tok`;
-          $("bElapsed").textContent = `${elapsedSec.toFixed(2)}s`;
           if (decTps > 0) $("bDecode").textContent = `${decTps.toFixed(1)} tok/s`;
-          if (preTps > 0) $("bPrefill").textContent = `${preTps.toFixed(1)} tok/s`;
-
-          const outEl = $("benchOutput");
-          outEl.scrollTop = outEl.scrollHeight;
+          if (preTps > 0) $("bPrefill").textContent = `${preTps.toFixed(0)} tok/s`;
+          metaLeft.innerHTML = decTps > 0 ? `<strong>${decTps.toFixed(1)} tok/s</strong> (≈ ${Math.max(1, Math.round(decTps * 0.75))} words/s)` : "Generating…";
+          metaRight.textContent = `${tokCount} tokens`;
+          streamBox.scrollTop = streamBox.scrollHeight;
         }
       }
 
@@ -1622,10 +1763,17 @@
         (tFirst !== null && totalElapsed > (tFirst - tStart) / 1000 ? finalTok / Math.max(0.05, totalElapsed - (tFirst - tStart) / 1000) : 0);
       const finalPrefill = (serverTimings && serverTimings.prompt_per_second) || 0;
 
-      if (finalDecode > 0) { $("bDecode").textContent = `${finalDecode.toFixed(1)} tok/s`; state.clientTps = finalDecode; }
-      if (finalPrefill > 0) { $("bPrefill").textContent = `${finalPrefill.toFixed(1)} tok/s`; state.clientPrefill = finalPrefill; }
-      $("bTokens").textContent = `${finalTok} tok`;
-      $("bElapsed").textContent = `${totalElapsed.toFixed(2)}s`;
+      if (finalDecode > 0) {
+        $("bDecode").textContent = `${finalDecode.toFixed(1)} tok/s`;
+        state.clientTps = finalDecode;
+        metaLeft.innerHTML = `<strong>${finalDecode.toFixed(1)} tok/s</strong> (≈ ${Math.max(1, Math.round(finalDecode * 0.75))} words/s)${tFirst ? ` · TTFT ${Math.round(tFirst - tStart)} ms` : ""}`;
+      }
+      if (finalPrefill > 0) { $("bPrefill").textContent = `${finalPrefill.toFixed(0)} tok/s`; state.clientPrefill = finalPrefill; }
+      metaRight.textContent = `${finalTok} tokens · ${totalElapsed.toFixed(1)}s`;
+      if (!answerBuf && thinkBuf) bodyEl.textContent = "(Response completed inside Thinking Process above)";
+      copyMsgBtn.onclick = () => copyText(answerBuf || thinkBuf, "Response copied");
+
+      if (answerBuf) state.chatMessages.push({ role: "assistant", content: answerBuf });
 
       if (finalDecode > 0 || finalPrefill > 0) {
         apiFetch("/api/client-metrics", {
@@ -1635,13 +1783,18 @@
         }, false).catch(() => {});
       }
     } catch (err) {
-      if (err.name === "AbortError") toast("Stream stopped");
-      else { $("benchAnswer").classList.remove("hidden"); $("benchAnswer").textContent = `Request error: ${err.message}`; }
+      if (err.name === "AbortError") {
+        toast("Generation stopped");
+        metaLeft.textContent = "Stopped by user";
+      } else {
+        bodyEl.textContent = `Request error: ${err.message}`;
+        metaLeft.textContent = "Error";
+      }
     } finally {
       state.benchAbort = null;
       state.benchRunning = false;
       $("dotBenchLive").classList.add("hidden");
-      $("btnBenchSend").textContent = "Run";
+      $("btnBenchSend").textContent = "Send";
       $("btnBenchSend").classList.remove("stop");
       pollStatus();
     }
@@ -1716,67 +1869,59 @@ console.log(response.choices[0].message.content);`;
     $("snippetCode").textContent = code;
   }
 
-  /* ---------- Tabs & Sub-Tabs ---------- */
-  function switchTab(tab) {
-    state.activeTab = tab;
-    document.querySelectorAll(".wb-tab").forEach((b) => {
-      const on = b.dataset.tab === tab;
+  /* ---------- View Navigation ---------- */
+  function switchView(view) {
+    state.activeView = view;
+    document.querySelectorAll(".nav-item").forEach((b) => {
+      const on = b.dataset.view === view;
       b.classList.toggle("active", on);
       b.setAttribute("aria-selected", on ? "true" : "false");
     });
-    document.querySelectorAll(".wb-pane").forEach((p) => {
-      p.classList.toggle("active", p.id === `pane-${tab}`);
+    document.querySelectorAll(".view-pane").forEach((p) => {
+      p.classList.toggle("active", p.id === `view-${view}`);
     });
-    if (tab === "console" && state.autoScroll) {
+    if (view === "console" && state.autoScroll) {
       const vp = $("logViewport");
       vp.scrollTop = vp.scrollHeight;
     }
-    if (tab === "models") {
-      loadAdvisor();
-      loadLocalModels();
+    if (view === "advisor") loadAdvisor();
+    if (view === "local") loadLocalModels();
+    if (view === "engine") loadEngineStatus();
+    if (view === "hub") {
       pollDownloads();
-      if (state.modelsSub === "engine") loadEngineStatus();
-      if (state.modelsSub === "hub" && !state.hfLoadedOnce) searchHf("");
+      if (!state.hfLoadedOnce) searchHf("");
     }
   }
 
-  function switchModelsSub(sub) {
-    state.modelsSub = sub;
-    $("modelsSubTabs").querySelectorAll(".seg").forEach((b) => b.classList.toggle("active", b.dataset.sub === sub));
-    document.querySelectorAll(".models-subview").forEach((v) => v.classList.toggle("active", v.id === `sub-${sub}`));
-    if (sub === "advisor") loadAdvisor();
-    if (sub === "engine") loadEngineStatus();
-    if (sub === "hub" && !state.hfLoadedOnce) searchHf("");
-    if (sub === "local") loadLocalModels();
-  }
-
-  /* ---------- Wiring ---------- */
+  /* ---------- Event Wiring ---------- */
   $("btnPower").onclick = togglePower;
   $("btnRestart").onclick = restartServer;
-  if ($("buildBadge")) $("buildBadge").onclick = () => { switchTab("models"); switchModelsSub("engine"); };
+  if ($("btnWelcomeLaunch")) $("btnWelcomeLaunch").onclick = togglePower;
+  if ($("buildBadge")) $("buildBadge").onclick = () => switchView("engine");
   if ($("btnInstallEngine")) $("btnInstallEngine").onclick = () => installEngine({});
   if ($("btnCancelEngine")) $("btnCancelEngine").onclick = cancelEngineInstall;
   if ($("btnCancelEngineCard")) $("btnCancelEngineCard").onclick = cancelEngineInstall;
   if ($("btnRepairCudart")) $("btnRepairCudart").onclick = () => installEngine({ cudartOnly: true });
   if ($("btnUpdateRecommended")) $("btnUpdateRecommended").onclick = () => installEngine({});
   if ($("btnRefreshEngine")) $("btnRefreshEngine").onclick = async () => { await loadEngineStatus(); toast("Runtime health refreshed"); };
-  $("advCatChips").querySelectorAll(".hf-chip").forEach((c) => {
-    c.onclick = () => {
-      $("advCatChips").querySelectorAll(".hf-chip").forEach((x) => x.classList.toggle("active", x === c));
-      state.advisorCat = c.dataset.cat || "all";
-      renderAdvisor();
+  if ($("btnToggleMetrics")) {
+    $("btnToggleMetrics").onclick = () => {
+      const hid = $("shell").classList.toggle("metrics-hidden");
+      $("btnToggleMetrics").classList.toggle("active", hid);
     };
-  });
-  $("chkShowAllAdv").onchange = (e) => { state.advisorShowAll = !!e.target.checked; renderAdvisor(); };
+  }
+
+  document.querySelectorAll(".nav-item").forEach((btn) => { btn.onclick = () => switchView(btn.dataset.view); });
+  document.querySelectorAll(".rc-step").forEach((btn) => { btn.onclick = () => switchView(btn.dataset.goto || "overview"); });
+
   $("btnChat").onclick = () => apiFetch("/api/open-chat", { method: "POST" }, true).catch(() => toast("ForgeLlama service offline"));
-  $("btnCopyEndpoint").onclick = () => copyText($("endpointText").dataset.full || "http://127.0.0.1:9931/v1", "Endpoint copied");
+  $("btnCopyEndpoint").onclick = () => copyText($("endpointText").dataset.full || "http://127.0.0.1:9931/v1", "API endpoint copied");
   $("btnOpenModels").onclick = () => apiFetch("/api/open-folder", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ target: "models" }) }, true).catch(() => {});
   $("btnOpenLogs").onclick = () => apiFetch("/api/open-folder", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ target: "logs" }) }, true).catch(() => {});
   $("btnHelp").onclick = () => $("helpModal").classList.remove("hidden");
   $("btnCloseHelp").onclick = () => $("helpModal").classList.add("hidden");
   $("helpModal").onclick = (e) => { if (e.target.id === "helpModal") $("helpModal").classList.add("hidden"); };
-  $("btnMaximizeWb").onclick = () => $("shell").classList.toggle("wb-maximized");
-  $("hdrDlPill").onclick = () => switchTab("models");
+  $("hdrDlPill").onclick = () => switchView("hub");
 
   $("quickPreset").onchange = async (e) => {
     const id = e.target.value;
@@ -1789,15 +1934,25 @@ console.log(response.choices[0].message.content);`;
     await saveConfig(false);
   };
 
-  document.querySelectorAll(".wb-tab").forEach((btn) => { btn.onclick = () => switchTab(btn.dataset.tab); });
+  // Advisor wiring
+  $("advCatChips").querySelectorAll(".hf-chip").forEach((c) => {
+    c.onclick = () => {
+      $("advCatChips").querySelectorAll(".hf-chip").forEach((x) => x.classList.toggle("active", x === c));
+      state.advisorCat = c.dataset.cat || "all";
+      renderAdvisor();
+    };
+  });
+  $("chkShowAllAdv").onchange = (e) => { state.advisorShowAll = !!e.target.checked; renderAdvisor(); };
+  $("btnRefreshAdv").onclick = async () => { await loadAdvisor(); toast("Hardware Advisor refreshed"); };
 
-  // Models & Hub sub-tabs + actions
-  $("modelsSubTabs").querySelectorAll(".seg").forEach((btn) => { btn.onclick = () => switchModelsSub(btn.dataset.sub); });
+  // Hub & Local Models wiring
+  $("btnGoDiscover").onclick = () => switchView("hub");
+  $("btnRefreshLocal").onclick = async () => { await loadLocalModels(); await loadConfig(); toast("Models folder rescanned"); };
   $("btnRefreshModels").onclick = async () => {
     await loadLocalModels();
     await loadConfig();
     await pollDownloads();
-    if (state.modelsSub === "hub" && state.hfSelectedRepo) await loadHfRepo(state.hfSelectedRepo);
+    if (state.hfSelectedRepo) await loadHfRepo(state.hfSelectedRepo);
     toast("Models refreshed");
   };
   $("btnClearFinishedDl").onclick = async () => {
@@ -1805,13 +1960,12 @@ console.log(response.choices[0].message.content);`;
     await pollDownloads();
   };
 
-  // Delete modal wiring
+  // Delete & Token modals
   $("btnCloseDelete").onclick = () => $("deleteModal").classList.add("hidden");
   $("btnCancelDelete").onclick = () => $("deleteModal").classList.add("hidden");
   $("deleteModal").onclick = (e) => { if (e.target.id === "deleteModal") $("deleteModal").classList.add("hidden"); };
   $("btnConfirmDelete").onclick = confirmDeleteModel;
 
-  // Token modal wiring
   $("btnHfToken").onclick = async () => { await loadTokenStatus(); $("tokenModal").classList.remove("hidden"); };
   $("btnCloseToken").onclick = () => $("tokenModal").classList.add("hidden");
   $("btnCancelToken").onclick = () => $("tokenModal").classList.add("hidden");
@@ -1819,7 +1973,6 @@ console.log(response.choices[0].message.content);`;
   $("btnSaveToken").onclick = () => saveHfToken($("hfTokenInput").value.trim());
   $("btnClearToken").onclick = () => saveHfToken("");
 
-  // HF search & chips
   $("hfSearchForm").onsubmit = (e) => { e.preventDefault(); searchHf(); };
   $("hfSort").onchange = () => searchHf();
   $("hfChips").querySelectorAll(".hf-chip").forEach((chip) => {
@@ -1840,7 +1993,7 @@ console.log(response.choices[0].message.content);`;
     };
   });
   $("logSearch").oninput = (e) => { state.logQuery = e.target.value; renderLogs(); };
-  $("btnCopyLog").onclick = () => copyText(state.logRaw || "", "Console log copied");
+  $("btnCopyLog").onclick = () => copyText(state.logRaw || "", "Server logs copied");
   $("logViewport").addEventListener("scroll", () => {
     const vp = $("logViewport");
     const atBottom = vp.scrollHeight - vp.scrollTop - vp.clientHeight < 28;
@@ -1854,25 +2007,28 @@ console.log(response.choices[0].message.content);`;
     $("btnJumpBottom").classList.add("hidden");
   };
 
-  // Benchmark wiring
+  // Chat & Speed Studio wiring
+  $("btnToggleSysPrompt").onclick = () => $("sysPromptBar").classList.toggle("hidden");
   document.querySelectorAll("[data-bench]").forEach((btn) => {
     btn.onclick = () => {
       const prompt = BENCH_PROMPTS[btn.dataset.bench];
-      if (prompt) { $("benchPrompt").value = prompt; runBenchPrompt(prompt); }
+      if (prompt) runBenchPrompt(prompt);
     };
   });
   $("benchForm").onsubmit = (e) => { e.preventDefault(); runBenchPrompt($("benchPrompt").value); };
   $("btnBenchClear").onclick = () => {
     if (state.benchAbort) state.benchAbort.abort();
-    $("benchThinkBox").classList.add("hidden");
-    $("benchThinkText").textContent = "";
-    $("benchAnswer").classList.add("hidden");
-    $("benchAnswer").textContent = "";
-    $("benchEmpty").classList.remove("hidden");
-    ["bTtft", "bPrefill", "bDecode", "bTokens", "bElapsed"].forEach((id) => { $(id).textContent = "—"; });
+    state.chatMessages = [];
+    $("chatMessages").innerHTML = "";
+    $("chatMessages").classList.add("hidden");
+    $("chatWelcome").classList.remove("hidden");
+    ["bTtft", "bPrefill", "bDecode"].forEach((id) => { $(id).textContent = "—"; });
   };
 
-  // Tuner wiring
+  // Tuning & Smart Profiles wiring
+  document.querySelectorAll("[data-profile]").forEach((btn) => {
+    btn.onclick = () => applySmartProfile(btn.dataset.profile);
+  });
   $("ctxChips").querySelectorAll(".ctx-chip").forEach((chip) => { chip.onclick = () => applyTunerChange("ctx", chip.dataset.ctx); });
   $("tuneCtx").onchange = (e) => applyTunerChange("ctx", e.target.value);
   $("tunePort").onchange = (e) => applyTunerChange("port", e.target.value);
@@ -1919,6 +2075,7 @@ console.log(response.choices[0].message.content);`;
   $("btnCopySnippet").onclick = () => copyText($("snippetCode").textContent, "Snippet copied");
 
   // Keyboard shortcuts
+  const VIEW_KEYS = ["overview", "advisor", "hub", "local", "engine", "config", "api", "console"];
   document.addEventListener("keydown", (e) => {
     const tag = (e.target && e.target.tagName) || "";
     const typing = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
@@ -1938,13 +2095,9 @@ console.log(response.choices[0].message.content);`;
     if (k === "l") { e.preventDefault(); togglePower(); }
     else if (k === "r") { e.preventDefault(); restartServer(); }
     else if (k === "o") { e.preventDefault(); apiFetch("/api/open-chat", { method: "POST" }, true).catch(() => {}); }
-    else if (k === "c") { e.preventDefault(); copyText($("endpointText").dataset.full || "http://127.0.0.1:9931/v1", "Endpoint copied"); }
-    else if (k === "z") { e.preventDefault(); $("shell").classList.toggle("wb-maximized"); }
-    else if (k === "1") switchTab("console");
-    else if (k === "2") switchTab("models");
-    else if (k === "3") switchTab("bench");
-    else if (k === "4") switchTab("config");
-    else if (k === "5") switchTab("api");
+    else if (k === "c") { e.preventDefault(); copyText($("endpointText").dataset.full || "http://127.0.0.1:9931/v1", "API endpoint copied"); }
+    else if (k === "m" || k === "z") { e.preventDefault(); $("shell").classList.toggle("metrics-hidden"); }
+    else if (k >= "1" && k <= "8") { switchView(VIEW_KEYS[parseInt(k, 10) - 1]); }
   });
 
   /* ---------- Init ---------- */
@@ -1961,7 +2114,7 @@ console.log(response.choices[0].message.content);`;
   setInterval(pollLog, 1200);
   setInterval(() => {
     const hasActive = state.downloads.some((d) => d.status === "downloading" || d.status === "queued");
-    if (hasActive || state.activeTab === "models") pollDownloads();
+    if (hasActive || state.activeView === "hub") pollDownloads();
     if (state.status && state.status.engine && state.status.engine.installing) loadEngineStatus();
   }, 1000);
 })();

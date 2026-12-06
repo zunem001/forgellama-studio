@@ -60,101 +60,222 @@ func blendOver(dst color.NRGBA, src color.NRGBA) color.NRGBA {
 	}
 }
 
-func renderIcon(size int) *image.NRGBA {
-	img := image.NewNRGBA(image.Rect(0, 0, size, size))
-	s := float64(size)
-	cx, cy := s*0.5, s*0.5
-	hw, hh := s*0.46, s*0.46
-	radCorner := s * 0.21
+type pt struct{ x, y float64 }
 
-	// Isometric hexagon vertices
-	hexR := s * 0.305
-	var hx, hy [6]float64
-	for i := 0; i < 6; i++ {
-		ang := (math.Pi / 180.0) * float64(60*i-90)
-		hx[i] = cx + hexR*math.Cos(ang)
-		hy[i] = cy + hexR*math.Sin(ang)
+func pointInPoly(px, py float64, poly []pt) bool {
+	inside := false
+	n := len(poly)
+	j := n - 1
+	for i := 0; i < n; i++ {
+		xi, yi := poly[i].x, poly[i].y
+		xj, yj := poly[j].x, poly[j].y
+		if ((yi > py) != (yj > py)) && (px < (xj-xi)*(py-yi)/(yj-yi)+xi) {
+			inside = !inside
+		}
+		j = i
+	}
+	return inside
+}
+
+func distPolyEdge(px, py float64, poly []pt) float64 {
+	best := 1e9
+	n := len(poly)
+	for i := 0; i < n; i++ {
+		j := (i + 1) % n
+		d := distSeg(px, py, poly[i].x, poly[i].y, poly[j].x, poly[j].y)
+		if d < best {
+			best = d
+		}
+	}
+	return best
+}
+
+func lerpColor(a, b color.NRGBA, t float64) color.NRGBA {
+	t = clamp01(t)
+	return color.NRGBA{
+		R: uint8(math.Round(lerp(float64(a.R), float64(b.R), t))),
+		G: uint8(math.Round(lerp(float64(a.G), float64(b.G), t))),
+		B: uint8(math.Round(lerp(float64(a.B), float64(b.B), t))),
+		A: uint8(math.Round(lerp(float64(a.A), float64(b.A), t))),
+	}
+}
+
+func sampleIcon(u, v float64) color.NRGBA {
+	// Normalized 0..100 coordinates
+	px, py := u*100.0, v*100.0
+	dRect := sdRoundedRect(px, py, 50, 50, 46, 46, 22)
+	if dRect > 0 {
+		return color.NRGBA{}
 	}
 
-	aa := math.Max(1.0, s/128.0)
-	strokeHex := math.Max(1.3, s*0.030)
-	strokeInner := math.Max(0.9, s*0.017)
-	coreR := s * 0.088
-	dotR := s * 0.044
+	// Deep machined obsidian-titanium squircle chassis
+	tBg := clamp01((px*0.55 + py*1.15) / 165.0)
+	col := lerpColor(color.NRGBA{20, 25, 42, 255}, color.NRGBA{7, 9, 14, 255}, tBg)
 
+	// Subtle architectural top-left indigo-cyan ambient aura
+	dAura := math.Hypot((px-48)/1.15, (py-36)/1.0)
+	if dAura < 46 {
+		g := clamp01(1.0 - dAura/46.0)
+		g = g * g * 0.34
+		auraCol := lerpColor(color.NRGBA{99, 102, 241, 255}, color.NRGBA{56, 189, 248, 255}, clamp01((px-25)/50.0))
+		auraCol.A = uint8(g * 255)
+		col = blendOver(col, auraCol)
+	}
+
+	// Warm molten forge glow rising smoothly behind the lower crest
+	dForge := math.Hypot((px-50)/1.1, (py-76)/0.85)
+	if dForge < 40 {
+		g := clamp01(1.0 - dForge/40.0)
+		g = g * g * 0.42
+		forgeCol := lerpColor(color.NRGBA{251, 146, 60, 255}, color.NRGBA{239, 68, 68, 255}, clamp01((py-62)/28.0))
+		forgeCol.A = uint8(g * 255)
+		col = blendOver(col, forgeCol)
+	}
+
+	// Crisp subtle circular emblem ring behind the mark (gives luxury precision feel)
+	dRing := math.Abs(math.Hypot(px-50, py-50) - 37.5)
+	if dRing < 0.75 {
+		ringA := clamp01(1.0-dRing/0.75) * 0.14
+		col = blendOver(col, color.NRGBA{224, 231, 255, uint8(ringA * 255)})
+	}
+
+	// Precision machined inner edge bevel
+	if dRect > -2.1 {
+		topBoost := clamp01(1.0 - py/72.0)
+		rimA := clamp01((2.1+dRect)/2.1) * (0.10 + 0.24*topBoost)
+		rimCol := lerpColor(color.NRGBA{148, 163, 184, 255}, color.NRGBA{226, 232, 240, 255}, topBoost)
+		rimCol.A = uint8(rimA * 255)
+		col = blendOver(col, rimCol)
+	}
+
+	// Unified Origami ForgeLlama Emblem (all shared vertices snapped cleanly; zero gaps, no cartoon eye!)
+	// Noble slender Llama profile rising gracefully from a forged molten-amber crest.
+	// Key shared vertices:
+	//   earBackTip(47.5, 14.5), earFrontTip(37.5, 16.0)
+	//   crownBack(36.0, 32.5), crownMid(45.5, 29.0), browTop(54.5, 29.5)
+	//   muzzleTop(73.0, 36.0), muzzleTip(71.0, 42.5), chin(56.5, 43.5)
+	//   throat(51.5, 47.0), chestMid(55.5, 65.0), chestLow(62.0, 81.0)
+	//   backMid(31.5, 52.0), backLow(26.5, 75.5), centerSpine(44.5, 58.5), forgeApex(46.5, 84.0)
+
+	// 1. Back swept Llama ear (deep royal indigo)
+	backEar := []pt{{44.5, 30.0}, {49.5, 14.5}, {53.0, 29.5}}
+	// 2. Front alert Llama ear (luminous violet-cyan)
+	frontEar := []pt{{36.0, 32.5}, {38.0, 15.5}, {45.5, 29.0}}
+	// 3. Upper back neck shadow plane (deep obsidian-indigo)
+	neckBack := []pt{{36.0, 32.5}, {45.5, 29.0}, {44.5, 58.5}, {31.5, 52.0}}
+	// 4. Lower forged back sweep (rich indigo -> molten violet-ember transition)
+	neckBackLow := []pt{{31.5, 52.0}, {44.5, 58.5}, {46.5, 84.0}, {26.5, 76.5}}
+	// 5. Crown & temple facet (bright electric indigo -> sky blue)
+	crownFacet := []pt{{45.5, 29.0}, {55.0, 29.5}, {51.5, 47.0}, {44.5, 58.5}}
+	// 6. Slender Llama muzzle upper plane (snapped flush to crownFacet edge!)
+	muzzleUpper := []pt{{54.8, 29.5}, {73.5, 36.2}, {71.5, 41.2}, {52.5, 41.2}}
+	// 7. Muzzle lower jaw bevel (snapped flush to throat vertex!)
+	muzzleLower := []pt{{52.5, 41.2}, {71.5, 41.2}, {66.5, 44.5}, {51.4, 47.0}}
+	// 8. Front sunlit neck & chest plane (vivid cyan -> indigo)
+	chestFront := []pt{{44.5, 58.5}, {51.5, 47.0}, {55.5, 65.5}, {46.5, 84.0}}
+	// 9. Molten Forge Flame Ribbon sweeping dynamically across the lower chest (amber -> gold -> coral!)
+	forgeRibbonUpper := []pt{{44.5, 58.5}, {55.5, 65.5}, {70.5, 74.5}, {46.5, 84.0}}
+	// 10. Molten Forge Anvil Crest base blade (warm fiery amber-orange anchoring the emblem)
+	forgeBlade := []pt{{26.5, 76.5}, {46.5, 84.0}, {70.5, 74.5}, {63.5, 84.5}, {35.5, 84.5}}
+	// 11. Subtle forged spark diamond above the molten chest sweep
+	sparkDiamond := []pt{{66.0, 62.0}, {69.0, 55.5}, {72.0, 62.0}, {69.0, 66.5}}
+	// 12. Subtle recessed angular glint cleanly inside cheek plane
+	browGlint := []pt{{55.2, 34.6}, {60.2, 35.6}, {58.4, 37.6}, {54.8, 36.8}}
+
+	if pointInPoly(px, py, backEar) {
+		t := clamp01((py - 14.5) / 15.5)
+		col = blendOver(col, lerpColor(color.NRGBA{129, 140, 248, 255}, color.NRGBA{67, 56, 202, 255}, t))
+	}
+	if pointInPoly(px, py, neckBackLow) {
+		t := clamp01((py - 52.0) / 32.0)
+		col = blendOver(col, lerpColor(color.NRGBA{67, 56, 202, 255}, color.NRGBA{124, 45, 18, 255}, t*0.85))
+	}
+	if pointInPoly(px, py, neckBack) {
+		t := clamp01((py - 29.0) / 29.5)
+		col = blendOver(col, lerpColor(color.NRGBA{99, 102, 241, 255}, color.NRGBA{55, 48, 163, 255}, t))
+	}
+	if pointInPoly(px, py, crownFacet) {
+		t := clamp01((py - 29.0) / 29.5)
+		col = blendOver(col, lerpColor(color.NRGBA{129, 140, 248, 255}, color.NRGBA{56, 189, 248, 255}, t))
+	}
+	if pointInPoly(px, py, chestFront) {
+		t := clamp01((py - 47.0) / 37.0)
+		col = blendOver(col, lerpColor(color.NRGBA{56, 189, 248, 255}, color.NRGBA{99, 102, 241, 255}, t))
+	}
+	if pointInPoly(px, py, muzzleLower) {
+		t := clamp01((px - 51.5) / 20.0)
+		col = blendOver(col, lerpColor(color.NRGBA{14, 116, 144, 255}, color.NRGBA{56, 189, 248, 255}, t))
+	}
+	if pointInPoly(px, py, muzzleUpper) {
+		t := clamp01((px - 53.5) / 20.0)
+		col = blendOver(col, lerpColor(color.NRGBA{125, 211, 252, 255}, color.NRGBA{240, 249, 255, 255}, t))
+	}
+	if pointInPoly(px, py, frontEar) {
+		t := clamp01((py - 15.5) / 17.0)
+		col = blendOver(col, lerpColor(color.NRGBA{224, 242, 254, 255}, color.NRGBA{99, 102, 241, 255}, t))
+	}
+	if pointInPoly(px, py, forgeRibbonUpper) {
+		t := clamp01((px - 44.5) / 26.0)
+		col = blendOver(col, lerpColor(color.NRGBA{251, 191, 36, 255}, color.NRGBA{249, 115, 22, 255}, t))
+	}
+	if pointInPoly(px, py, forgeBlade) {
+		t := clamp01((px - 26.5) / 44.0)
+		col = blendOver(col, lerpColor(color.NRGBA{234, 88, 12, 255}, color.NRGBA{253, 224, 71, 255}, t))
+	}
+	if pointInPoly(px, py, sparkDiamond) {
+		t := clamp01((py - 56.0) / 10.0)
+		col = blendOver(col, lerpColor(color.NRGBA{254, 252, 232, 255}, color.NRGBA{245, 158, 11, 255}, t))
+	}
+	if pointInPoly(px, py, browGlint) {
+		col = blendOver(col, color.NRGBA{11, 15, 28, 215})
+	}
+
+	// Ultra-fine metallic specular ridge line along the nose bridge & molten fold
+	for _, seg := range [][4]float64{
+		{55.0, 29.5, 73.5, 36.2},
+		{44.5, 58.5, 70.5, 74.5},
+	} {
+		if d := distSeg(px, py, seg[0], seg[1], seg[2], seg[3]); d < 0.55 {
+			a := clamp01(1.0-d/0.55) * 0.6
+			col = blendOver(col, color.NRGBA{255, 255, 255, uint8(a * 255)})
+		}
+	}
+	_ = distPolyEdge
+
+	return col
+}
+
+func renderIcon(size int) *image.NRGBA {
+	img := image.NewNRGBA(image.Rect(0, 0, size, size))
+	// 4x4 supersampling for razor-sharp anti-aliased edges at every size (16px..512px)
+	const ss = 4
+	inv := 1.0 / float64(size*ss)
 	for y := 0; y < size; y++ {
-		py := float64(y) + 0.5
 		for x := 0; x < size; x++ {
-			px := float64(x) + 0.5
-			dRect := sdRoundedRect(px, py, cx, cy, hw, hh, radCorner)
-			if dRect > aa {
-				continue
-			}
-
-			// Base obsidian gradient
-			tGrad := clamp01((px + py) / (2 * s))
-			bg := color.NRGBA{
-				R: uint8(lerp(24, 9, tGrad)),
-				G: uint8(lerp(29, 11, tGrad)),
-				B: uint8(lerp(44, 18, tGrad)),
-				A: uint8(clamp01((aa-dRect)/(2*aa)) * 255),
-			}
-
-			// Radial indigo ambient glow
-			dCenter := math.Hypot(px-cx, py-cy)
-			glow := clamp01(1.0 - dCenter/(s*0.40))
-			glow = glow * glow * 0.36
-			bg = blendOver(bg, color.NRGBA{R: 99, G: 102, B: 241, A: uint8(glow * 255 * float64(bg.A) / 255.0)})
-
-			// Outer crisp hairline border
-			dBorder := math.Abs(dRect + s*0.012)
-			if dBorder < aa*1.2 {
-				ba := clamp01(1.0-dBorder/(aa*1.2)) * 0.28
-				bg = blendOver(bg, color.NRGBA{R: 255, G: 255, B: 255, A: uint8(ba * 255)})
-			}
-
-			// Inner cube spokes (top, bottom-right, bottom-left)
-			dSpoke := math.Min(
-				distSeg(px, py, hx[0], hy[0], cx, cy),
-				math.Min(
-					distSeg(px, py, hx[2], hy[2], cx, cy),
-					distSeg(px, py, hx[4], hy[4], cx, cy),
-				),
-			)
-			if dSpoke < strokeInner+aa {
-				sa := clamp01((strokeInner+aa-dSpoke)/(2*aa)) * 0.65
-				bg = blendOver(bg, color.NRGBA{R: 224, G: 231, B: 255, A: uint8(sa * 255)})
-			}
-
-			// Hexagon perimeter stroke with indigo -> cyan gradient
-			dHex := 1e9
-			for i := 0; i < 6; i++ {
-				j := (i + 1) % 6
-				d := distSeg(px, py, hx[i], hy[i], hx[j], hy[j])
-				if d < dHex {
-					dHex = d
+			var rSum, gSum, bSum, aSum float64
+			for sy := 0; sy < ss; sy++ {
+				v := (float64(y*ss+sy) + 0.5) * inv
+				for sx := 0; sx < ss; sx++ {
+					u := (float64(x*ss+sx) + 0.5) * inv
+					c := sampleIcon(u, v)
+					af := float64(c.A) / 255.0
+					rSum += float64(c.R) * af
+					gSum += float64(c.G) * af
+					bSum += float64(c.B) * af
+					aSum += af
 				}
 			}
-			if dHex < strokeHex+aa {
-				ha := clamp01((strokeHex + aa - dHex) / (2 * aa))
-				ht := clamp01((px - (cx - hexR)) / (2 * hexR))
-				hr := uint8(lerp(129, 56, ht))
-				hg := uint8(lerp(140, 189, ht))
-				hb := uint8(lerp(248, 248, ht))
-				bg = blendOver(bg, color.NRGBA{R: hr, G: hg, B: hb, A: uint8(ha * 255)})
+			const n = float64(ss * ss)
+			avgA := aSum / n
+			if avgA <= 0.0001 {
+				continue
 			}
-
-			// Luminous cyan core ring + bright white center
-			if dCenter < coreR+aa {
-				ca := clamp01((coreR + aa - dCenter) / (2 * aa))
-				bg = blendOver(bg, color.NRGBA{R: 56, G: 189, B: 248, A: uint8(ca * 255)})
-			}
-			if dCenter < dotR+aa {
-				da := clamp01((dotR + aa - dCenter) / (2 * aa))
-				bg = blendOver(bg, color.NRGBA{R: 255, G: 255, B: 255, A: uint8(da * 255)})
-			}
-
-			img.SetNRGBA(x, y, bg)
+			img.SetNRGBA(x, y, color.NRGBA{
+				R: uint8(math.Round(clamp01(rSum/(aSum*255.0)) * 255)),
+				G: uint8(math.Round(clamp01(gSum/(aSum*255.0)) * 255)),
+				B: uint8(math.Round(clamp01(bSum/(aSum*255.0)) * 255)),
+				A: uint8(math.Round(clamp01(avgA) * 255)),
+			})
 		}
 	}
 	return img

@@ -61,12 +61,12 @@ jobs:
       - name: Package macOS Apple Silicon (arm64) .app & .dmg
         run: |
           chmod +x ./installer/macos/package-macos.sh
-          ./installer/macos/package-macos.sh arm64 1.1.0
+          ./installer/macos/package-macos.sh arm64 1.2.0
       - name: Verify real macOS binary self-test & Metal hardware profiling
         run: |
           "./dist/ForgeLlama Studio.app/Contents/MacOS/ForgeLlamaStudio" --self-test --data-dir="$RUNNER_TEMP/forge-macos-data"
       - name: Package macOS Intel (x64) .app & .dmg
-        run: ./installer/macos/package-macos.sh amd64 1.1.0
+        run: ./installer/macos/package-macos.sh amd64 1.2.0
       - uses: actions/upload-artifact@v4
         with:
           name: macos-dist
@@ -124,7 +124,7 @@ jobs:
             gh release create "$TAG" release-artifacts/* \
               --repo "$GITHUB_REPOSITORY" \
               --title "ForgeLlama Studio ${TAG}" \
-              --notes "ForgeLlama Studio ${TAG}: Native cross-platform releases for Windows (GUI Setup Wizard + Portable), macOS (Apple Silicon & Intel .dmg), and Linux (x64 & ARM64 .tar.gz with custom-prefix installer). Includes automatic compatible llama.cpp + NVIDIA CUDA (cudart) Runtime Installer, 5-point Runtime Dependency Doctor, and self-healing backend auto-reconnect. Automated tests verified on Windows, Apple Silicon macOS, and Ubuntu Linux." \
+              --notes "ForgeLlama Studio ${TAG}: Brand-new sculpted ForgeLlama emblem + redesigned left-sidebar Studio UI with 3-step System Readiness card, built-in multi-turn Chat & Speed Studio, plain-English telemetry & tuning profiles, automatic compatible llama.cpp + NVIDIA CUDA (cudart) Runtime Manager & Dependency Doctor, Hardware Advisor, direct Hugging Face downloads, and self-healing backend failover. Verified on Windows, Apple Silicon macOS, and Ubuntu Linux." \
               --latest
           fi
 

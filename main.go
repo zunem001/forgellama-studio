@@ -29,7 +29,7 @@ import (
 	"github.com/zunem001/forgellama-studio/internal/telemetry"
 )
 
-const AppVersion = "1.1.0"
+const AppVersion = "1.2.0"
 
 //go:embed ui
 var embeddedUI embed.FS

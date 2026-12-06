@@ -52,7 +52,7 @@ namespace ForgeLlamaSetup {
 
     static class InstallerCore {
         public const string AppName = "ForgeLlama Studio";
-        public const string Version = "1.1.0";
+        public const string Version = "1.2.0";
         public const string RegKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\ForgeLlamaStudio";
         public const string ProtoKey = @"Software\Classes\forgellama";
 
@@ -264,22 +264,35 @@ namespace ForgeLlamaSetup {
             Panel header = new Panel();
             header.Dock = DockStyle.Top;
             header.Height = 86;
-            header.BackColor = Color.FromArgb(17, 20, 30);
+            header.BackColor = Color.FromArgb(14, 18, 29);
             Controls.Add(header);
+
+            int titleX = 24;
+            try {
+                if (Icon != null) {
+                    PictureBox pb = new PictureBox();
+                    pb.Image = new Icon(Icon, 48, 48).ToBitmap();
+                    pb.SizeMode = PictureBoxSizeMode.Zoom;
+                    pb.Location = new Point(22, 19);
+                    pb.Size = new Size(46, 46);
+                    header.Controls.Add(pb);
+                    titleX = 78;
+                }
+            } catch { }
 
             Label lblTitle = new Label();
             lblTitle.Text = "FORGELLAMA STUDIO";
             lblTitle.Font = new Font("Segoe UI", 14f, FontStyle.Bold);
             lblTitle.ForeColor = Color.White;
-            lblTitle.Location = new Point(24, 18);
+            lblTitle.Location = new Point(titleX, 18);
             lblTitle.AutoSize = true;
             header.Controls.Add(lblTitle);
 
             Label lblSub = new Label();
-            lblSub.Text = "Native Local LLM Workstation for llama.cpp  ·  v" + InstallerCore.Version;
+            lblSub.Text = "Native Local AI Workstation for llama.cpp  ·  v" + InstallerCore.Version;
             lblSub.Font = new Font("Segoe UI", 9.2f);
             lblSub.ForeColor = Color.FromArgb(148, 163, 184);
-            lblSub.Location = new Point(24, 48);
+            lblSub.Location = new Point(titleX, 48);
             lblSub.AutoSize = true;
             header.Controls.Add(lblSub);
 
