@@ -2,7 +2,6 @@ package platform
 
 import (
 	"fmt"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -58,19 +57,21 @@ type TrayController interface {
 	Stop()
 }
 
-func OpenAppWindow(urlStr, profileDir string) error {
-	if browser := FindChromiumBrowser(); browser != "" {
-		args := []string{
-			"--app=" + urlStr,
-			"--window-size=1220,800",
-			"--user-data-dir=" + profileDir,
-			"--no-first-run",
-			"--no-default-browser-check",
-		}
-		cmd := exec.Command(browser, args...)
-		return cmd.Start()
+func ChromiumAppArgs(urlStr, profileDir string) []string {
+	return []string{
+		"--app=" + urlStr,
+		"--window-size=1260,820",
+		"--user-data-dir=" + profileDir,
+		"--no-first-run",
+		"--no-default-browser-check",
+		"--disable-background-mode",
+		"--disable-extensions",
+		"--disable-features=Translate,msEdgeSidebarV2",
 	}
-	return OpenURL(urlStr)
+}
+
+func OpenAppWindow(urlStr, profileDir string) error {
+	return openPlatformAppWindow(urlStr, profileDir)
 }
 
 func CleanCPUName(raw string) string {

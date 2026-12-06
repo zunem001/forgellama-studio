@@ -28,6 +28,7 @@ var (
 	procGetSystemTimes            = modKernel32.NewProc("GetSystemTimes")
 	procGetDiskFreeSpaceExW       = modKernel32.NewProc("GetDiskFreeSpaceExW")
 	procQueryFullProcessImageName = modKernel32.NewProc("QueryFullProcessImageNameW")
+	procGetCurrentThreadId        = modKernel32.NewProc("GetCurrentThreadId")
 	procGetExtendedTcpTable       = modIphlpapi.NewProc("GetExtendedTcpTable")
 	procGetProcessMemoryInfo      = modPsapi.NewProc("GetProcessMemoryInfo")
 	procRegOpenKeyExW             = modAdvapi32.NewProc("RegOpenKeyExW")
@@ -35,6 +36,19 @@ var (
 	procRegSetValueExW            = modAdvapi32.NewProc("RegSetValueExW")
 	procRegQueryValueExW          = modAdvapi32.NewProc("RegQueryValueExW")
 	procRegCloseKey               = modAdvapi32.NewProc("RegCloseKey")
+	procShellExecuteW             = modShell32.NewProc("ShellExecuteW")
+	procGetThreadDesktop          = modUser32.NewProc("GetThreadDesktop")
+	procGetUserObjectInformationW = modUser32.NewProc("GetUserObjectInformationW")
+	procEnumWindows               = modUser32.NewProc("EnumWindows")
+	procGetWindowThreadProcessId  = modUser32.NewProc("GetWindowThreadProcessId")
+	procIsWindowVisible           = modUser32.NewProc("IsWindowVisible")
+	procIsIconic                  = modUser32.NewProc("IsIconic")
+	procShowWindow                = modUser32.NewProc("ShowWindow")
+	procBringWindowToTop          = modUser32.NewProc("BringWindowToTop")
+	procGetWindowTextW            = modUser32.NewProc("GetWindowTextW")
+	procGetClassNameW             = modUser32.NewProc("GetClassNameW")
+	procGetWindowRect             = modUser32.NewProc("GetWindowRect")
+	procMessageBoxW               = modUser32.NewProc("MessageBoxW")
 )
 
 type memoryStatusEx struct {
@@ -528,20 +542,127 @@ func EnsureWakeProtocol(exePath string) {
 	setVal(`Software\Classes\forgellama\shell\open\command`, "", fmt.Sprintf(`"%s" --background-wake "%%1"`, exePath))
 }
 
+type winRect struct {
+	Left   int32
+	Top    int32
+	Right  int32
+	Bottom int32
+}
+
+var (
+	enumWinMu sync.Mutex
+	enumWinFn func(hwnd uintptr) bool
+	enumWinCB = syscall.NewCallback(func(hwnd, lparam uintptr) uintptr {
+		if enumWinFn != nil && !enumWinFn(hwnd) {
+			return 0
+		}
+		return 1
+	})
+)
+
+func enumTopWindows(fn func(hwnd uintptr) bool) {
+	enumWinMu.Lock()
+	defer enumWinMu.Unlock()
+	enumWinFn = fn
+	defer func() { enumWinFn = nil }()
+	procEnumWindows.Call(enumWinCB, 0)
+}
+
+func CurrentDesktopName() string {
+	tid, _, _ := procGetCurrentThreadId.Call()
+	if tid == 0 {
+		return ""
+	}
+	hDesk, _, _ := procGetThreadDesktop.Call(tid)
+	if hDesk == 0 {
+		return ""
+	}
+	const uoiName = 2
+	var buf [256]uint16
+	var needed uint32
+	r, _, _ := procGetUserObjectInformationW.Call(
+		hDesk,
+		uoiName,
+		uintptr(unsafe.Pointer(&buf[0])),
+		uintptr(len(buf)*2),
+		uintptr(unsafe.Pointer(&needed)),
+	)
+	if r == 0 {
+		return ""
+	}
+	return strings.TrimSpace(syscall.UTF16ToString(buf[:]))
+}
+
+func ShowErrorDialog(title, msg string) {
+	if !strings.EqualFold(CurrentDesktopName(), "Default") {
+		fmt.Fprintf(os.Stderr, "%s: %s\n", title, msg)
+		return
+	}
+	tPtr, _ := syscall.UTF16PtrFromString(title)
+	mPtr, _ := syscall.UTF16PtrFromString(msg)
+	const mbOKIconError = 0x00000010
+	procMessageBoxW.Call(0, uintptr(unsafe.Pointer(mPtr)), uintptr(unsafe.Pointer(tPtr)), mbOKIconError)
+}
+
+func readHKCUString(subKey, valueName string) string {
+	const hkeyCurrentUser = 0x80000001
+	const keyQueryValue = 0x0001
+	skPtr, err := syscall.UTF16PtrFromString(subKey)
+	if err != nil {
+		return ""
+	}
+	var hKey uintptr
+	r, _, _ := procRegOpenKeyExW.Call(hkeyCurrentUser, uintptr(unsafe.Pointer(skPtr)), 0, keyQueryValue, uintptr(unsafe.Pointer(&hKey)))
+	if r != 0 {
+		return ""
+	}
+	defer procRegCloseKey.Call(hKey)
+	valPtr, err := syscall.UTF16PtrFromString(valueName)
+	if err != nil {
+		return ""
+	}
+	var buf [256]uint16
+	var sz uint32 = uint32(len(buf) * 2)
+	var typ uint32
+	r2, _, _ := procRegQueryValueExW.Call(hKey, uintptr(unsafe.Pointer(valPtr)), 0, uintptr(unsafe.Pointer(&typ)), uintptr(unsafe.Pointer(&buf[0])), uintptr(unsafe.Pointer(&sz)))
+	if r2 != 0 {
+		return ""
+	}
+	return strings.TrimSpace(syscall.UTF16ToString(buf[:]))
+}
+
 func FindChromiumBrowser() string {
 	var roots []string
-	for _, env := range []string{"ProgramW6432", "ProgramFiles", "ProgramFiles(x86)"} {
-		if v := os.Getenv(env); v != "" {
-			roots = append(roots, v)
+	seenRoots := map[string]bool{}
+	for _, env := range []string{"ProgramW6432", "ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"} {
+		if v := strings.TrimSpace(os.Getenv(env)); v != "" {
+			key := strings.ToLower(v)
+			if !seenRoots[key] {
+				seenRoots[key] = true
+				roots = append(roots, v)
+			}
 		}
 	}
-	relPaths := []string{
-		`Microsoft\Edge\Application\msedge.exe`,
-		`Google\Chrome\Application\chrome.exe`,
-		`BraveSoftware\Brave-Browser\Application\brave.exe`,
+
+	chromeRel := `Google\Chrome\Application\chrome.exe`
+	braveRel := `BraveSoftware\Brave-Browser\Application\brave.exe`
+	edgeRel := `Microsoft\Edge\Application\msedge.exe`
+
+	progID := strings.ToLower(readHKCUString(`Software\Microsoft\Windows\Shell\Associations\UrlAssociations\https\UserChoice`, "ProgId"))
+	var relPaths []string
+	switch {
+	case strings.Contains(progID, "chrome"):
+		relPaths = []string{chromeRel, braveRel, edgeRel}
+	case strings.Contains(progID, "brave"):
+		relPaths = []string{braveRel, chromeRel, edgeRel}
+	case strings.Contains(progID, "msedge"):
+		relPaths = []string{edgeRel, chromeRel, braveRel}
+	default:
+		relPaths = []string{chromeRel, edgeRel, braveRel}
 	}
-	for _, r := range roots {
-		for _, rel := range relPaths {
+
+	for _, rel := range relPaths {
+		for _, r := range roots {
 			full := filepath.Join(r, rel)
 			if st, err := os.Stat(full); err == nil && !st.IsDir() {
 				return full
@@ -551,10 +672,145 @@ func FindChromiumBrowser() string {
 	return ""
 }
 
+func extractURLHostPort(u string) string {
+	s := strings.TrimSpace(u)
+	if idx := strings.Index(s, "://"); idx >= 0 {
+		s = s[idx+3:]
+	}
+	if idx := strings.IndexAny(s, "/?#"); idx >= 0 {
+		s = s[:idx]
+	}
+	return s
+}
+
+func getWindowText(hwnd uintptr) string {
+	var buf [256]uint16
+	n, _, _ := procGetWindowTextW.Call(hwnd, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
+	if n == 0 {
+		return ""
+	}
+	return syscall.UTF16ToString(buf[:n])
+}
+
+func getWindowClass(hwnd uintptr) string {
+	var buf [128]uint16
+	n, _, _ := procGetClassNameW.Call(hwnd, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
+	if n == 0 {
+		return ""
+	}
+	return syscall.UTF16ToString(buf[:n])
+}
+
+func activateWindow(hwnd uintptr) {
+	const swShowNormal = 1
+	const swRestore = 9
+	iconic, _, _ := procIsIconic.Call(hwnd)
+	if iconic != 0 {
+		procShowWindow.Call(hwnd, swRestore)
+	} else {
+		procShowWindow.Call(hwnd, swShowNormal)
+	}
+	procBringWindowToTop.Call(hwnd)
+	procSetForegroundWindow.Call(hwnd)
+}
+
+func FocusExistingAppWindow(portFragment string) bool {
+	fragLower := strings.ToLower(strings.TrimSpace(portFragment))
+	var found uintptr
+	enumTopWindows(func(hwnd uintptr) bool {
+		cls := getWindowClass(hwnd)
+		if !strings.HasPrefix(cls, "Chrome_WidgetWin") {
+			return true
+		}
+		titleLower := strings.ToLower(getWindowText(hwnd))
+		if strings.Contains(titleLower, "forgellama studio") || (fragLower != "" && strings.Contains(titleLower, fragLower)) {
+			found = hwnd
+			return false
+		}
+		return true
+	})
+	if found != 0 {
+		activateWindow(found)
+		return true
+	}
+	return false
+}
+
+func findVisibleBrowserWindow(targetPID int, portFragment string) uintptr {
+	fragLower := strings.ToLower(strings.TrimSpace(portFragment))
+	var found uintptr
+	enumTopWindows(func(hwnd uintptr) bool {
+		vis, _, _ := procIsWindowVisible.Call(hwnd)
+		if vis == 0 {
+			return true
+		}
+		cls := getWindowClass(hwnd)
+		if !strings.HasPrefix(cls, "Chrome_WidgetWin") {
+			return true
+		}
+		var rc winRect
+		procGetWindowRect.Call(hwnd, uintptr(unsafe.Pointer(&rc)))
+		if (rc.Right-rc.Left) < 200 || (rc.Bottom-rc.Top) < 200 {
+			return true
+		}
+		var wpid uint32
+		procGetWindowThreadProcessId.Call(hwnd, uintptr(unsafe.Pointer(&wpid)))
+		titleLower := strings.ToLower(getWindowText(hwnd))
+		if (targetPID > 0 && int(wpid) == targetPID) ||
+			strings.Contains(titleLower, "forgellama") ||
+			(fragLower != "" && strings.Contains(titleLower, fragLower)) {
+			found = hwnd
+			return false
+		}
+		return true
+	})
+	return found
+}
+
+func openPlatformAppWindow(urlStr, profileDir string) error {
+	hostPort := extractURLHostPort(urlStr)
+	if FocusExistingAppWindow(hostPort) {
+		return nil
+	}
+	_ = os.MkdirAll(profileDir, 0755)
+	if browser := FindChromiumBrowser(); browser != "" {
+		cmd := exec.Command(browser, ChromiumAppArgs(urlStr, profileDir)...)
+		if err := cmd.Start(); err == nil {
+			pid := 0
+			if cmd.Process != nil {
+				pid = cmd.Process.Pid
+			}
+			if !strings.EqualFold(CurrentDesktopName(), "Default") {
+				time.Sleep(200 * time.Millisecond)
+				return nil
+			}
+			deadline := time.Now().Add(3500 * time.Millisecond)
+			for time.Now().Before(deadline) {
+				if FocusExistingAppWindow(hostPort) {
+					return nil
+				}
+				if hwnd := findVisibleBrowserWindow(pid, hostPort); hwnd != 0 {
+					activateWindow(hwnd)
+					return nil
+				}
+				time.Sleep(120 * time.Millisecond)
+			}
+		}
+	}
+	return OpenURL(urlStr)
+}
+
 func OpenURL(u string) error {
-	cmd := exec.Command("rundll32", "url.dll,FileProtocolHandler", u)
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
-	return cmd.Start()
+	verb, err1 := syscall.UTF16PtrFromString("open")
+	target, err2 := syscall.UTF16PtrFromString(u)
+	if err1 == nil && err2 == nil {
+		const swShowNormal = 1
+		r, _, _ := procShellExecuteW.Call(0, uintptr(unsafe.Pointer(verb)), uintptr(unsafe.Pointer(target)), 0, 0, swShowNormal)
+		if r > 32 {
+			return nil
+		}
+	}
+	return exec.Command("explorer.exe", u).Start()
 }
 
 func OpenFolder(dir string) error {

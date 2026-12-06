@@ -29,7 +29,7 @@ import (
 	"github.com/zunem001/forgellama-studio/internal/telemetry"
 )
 
-const AppVersion = "1.2.0"
+const AppVersion = "1.2.1"
 
 //go:embed ui
 var embeddedUI embed.FS
@@ -98,14 +98,39 @@ func main() {
 		return
 	}
 
-	// Single-instance check: signal already running ForgeLlama Studio instead of spawning duplicates
-	if existingPort := findExistingInstance(cfg.UIPort); existingPort > 0 {
-		if !*noBrowser {
-			cli := &http.Client{Timeout: 2 * time.Second}
-			_, _ = cli.Post(fmt.Sprintf("http://127.0.0.1:%d/api/open-window", existingPort), "application/json", nil)
+	// Single-instance check: replace stale/hidden instances or open window directly from foreground caller
+	curDesktop := platform.CurrentDesktopName()
+	startupLog(logDir, "launch v%s pid=%d desktop=%q noBrowser=%v bgWake=%v dataDir=%q", AppVersion, os.Getpid(), curDesktop, *noBrowser, *bgWake, dataDir)
+	if inst := findExistingInstance(cfg.UIPort); inst.Port > 0 {
+		if shouldReplaceExistingInstance(inst, AppVersion, curDesktop, !*noBrowser) {
+			startupLog(logDir, "replacing existing instance port=%d pid=%d version=%q desktop=%q", inst.Port, inst.PID, inst.Version, inst.Desktop)
+			cli := &http.Client{Timeout: 800 * time.Millisecond}
+			_, _ = cli.Post(fmt.Sprintf("http://127.0.0.1:%d/api/exit", inst.Port), "application/json", nil)
+			deadline := time.Now().Add(2000 * time.Millisecond)
+			forceTried := false
+			for time.Now().Before(deadline) {
+				if platform.GetTCPPortPID(inst.Port) <= 0 {
+					break
+				}
+				if !forceTried && time.Until(deadline) < 1200*time.Millisecond && inst.PID > 0 {
+					forceTried = true
+					pname := strings.ToLower(platform.GetProcessName(inst.PID))
+					if strings.Contains(pname, "forgellama") {
+						startupLog(logDir, "stopping unresponsive ForgeLlama instance pid=%d name=%q", inst.PID, pname)
+						_ = platform.StopPID(inst.PID)
+					}
+				}
+				time.Sleep(100 * time.Millisecond)
+			}
+		} else {
+			if !*noBrowser {
+				urlStr := fmt.Sprintf("http://127.0.0.1:%d/", inst.Port)
+				err := platform.OpenAppWindow(urlStr, app.profileDir)
+				startupLog(logDir, "foreground handoff to existing port=%d version=%q desktop=%q openErr=%v", inst.Port, inst.Version, inst.Desktop, err)
+			}
+			fmt.Printf("ForgeLlama Studio already running on http://127.0.0.1:%d/\n", inst.Port)
+			return
 		}
-		fmt.Printf("ForgeLlama Studio already running on http://127.0.0.1:%d/\n", existingPort)
-		return
 	}
 
 	if exe, err := os.Executable(); err == nil {
@@ -135,10 +160,14 @@ func main() {
 
 	ln, port, err := bindFreeUIPort(cfg.UIPort)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Failed to bind ForgeLlama Studio UI port: %v\n", err)
+		msg := fmt.Sprintf("Failed to bind ForgeLlama Studio UI port: %v", err)
+		startupLog(logDir, "fatal: %s", msg)
+		fmt.Fprintln(os.Stderr, msg)
+		platform.ShowErrorDialog("ForgeLlama Studio", msg)
 		os.Exit(1)
 	}
 	app.uiPort = port
+	startupLog(logDir, "listening http://127.0.0.1:%d/ desktop=%q", port, curDesktop)
 	fmt.Printf("ForgeLlama Studio v%s running at http://127.0.0.1:%d/\n", AppVersion, port)
 
 	mux := http.NewServeMux()
@@ -298,6 +327,8 @@ func (a *App) registerRoutes(mux *http.ServeMux) {
 			"version": AppVersion,
 			"pid":     os.Getpid(),
 			"uiPort":  a.uiPort,
+			"desktop": platform.CurrentDesktopName(),
+			"dataDir": a.dataDir,
 		})
 	})
 
@@ -942,7 +973,9 @@ func (a *App) restartServer() (map[string]any, int) {
 }
 
 func (a *App) openWindow() {
-	_ = platform.OpenAppWindow(fmt.Sprintf("http://127.0.0.1:%d/", a.uiPort), a.profileDir)
+	urlStr := fmt.Sprintf("http://127.0.0.1:%d/", a.uiPort)
+	err := platform.OpenAppWindow(urlStr, a.profileDir)
+	startupLog(a.logDir, "openWindow url=%s profile=%q err=%v", urlStr, a.profileDir, err)
 }
 
 func (a *App) openChat() {
@@ -957,7 +990,27 @@ func (a *App) runningCmd(snap telemetry.Snapshot) string {
 	return ""
 }
 
-func findExistingInstance(preferred int) int {
+type existingInstance struct {
+	Port    int
+	PID     int
+	Version string
+	Desktop string
+}
+
+func shouldReplaceExistingInstance(inst existingInstance, curVersion, curDesktop string, interactive bool) bool {
+	if inst.Port <= 0 {
+		return false
+	}
+	if inst.Version != curVersion {
+		return true
+	}
+	if interactive && curDesktop != "" && !strings.EqualFold(inst.Desktop, curDesktop) {
+		return true
+	}
+	return false
+}
+
+func findExistingInstance(preferred int) existingInstance {
 	ports := uniquePorts(preferred, 18765, 18766, 18767, 27121, 27122)
 	cli := &http.Client{Timeout: 450 * time.Millisecond}
 	for _, p := range ports {
@@ -969,16 +1022,32 @@ func findExistingInstance(preferred int) int {
 			continue
 		}
 		var j struct {
-			OK  bool   `json:"ok"`
-			App string `json:"app"`
+			OK      bool   `json:"ok"`
+			App     string `json:"app"`
+			Version string `json:"version"`
+			PID     int    `json:"pid"`
+			Desktop string `json:"desktop"`
 		}
 		_ = json.NewDecoder(resp.Body).Decode(&j)
 		resp.Body.Close()
 		if j.OK && (j.App == "forgellama-studio" || j.App == "forge-launcher" || j.App == "qwen4-launcher") {
-			return p
+			return existingInstance{
+				Port:    p,
+				PID:     j.PID,
+				Version: j.Version,
+				Desktop: j.Desktop,
+			}
 		}
 	}
-	return 0
+	return existingInstance{}
+}
+
+func startupLog(logDir, format string, args ...any) {
+	if logDir == "" {
+		return
+	}
+	line := fmt.Sprintf("[%s] %s\n", time.Now().Format("2006-01-02 15:04:05"), fmt.Sprintf(format, args...))
+	appendLog(filepath.Join(logDir, "startup.log"), line)
 }
 
 func bindFreeUIPort(preferred int) (net.Listener, int, error) {

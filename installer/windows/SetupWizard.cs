@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.IO.Compression;
+using System.Net;
 using System.Reflection;
 using System.Text;
 using System.Threading;
@@ -52,7 +53,7 @@ namespace ForgeLlamaSetup {
 
     static class InstallerCore {
         public const string AppName = "ForgeLlama Studio";
-        public const string Version = "1.2.0";
+        public const string Version = "1.2.1";
         public const string RegKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\ForgeLlamaStudio";
         public const string ProtoKey = @"Software\Classes\forgellama";
 
@@ -113,10 +114,49 @@ namespace ForgeLlamaSetup {
             return "";
         }
 
+        public static void StopRunningStudioInstances() {
+            int[] ports = new int[] { 18765, 18766, 18767, 27121, 27122 };
+            foreach (int port in ports) {
+                try {
+                    HttpWebRequest req = (HttpWebRequest)WebRequest.Create("http://127.0.0.1:" + port + "/api/exit");
+                    req.Method = "POST";
+                    req.Timeout = 500;
+                    req.ReadWriteTimeout = 500;
+                    req.ContentLength = 0;
+                    using (WebResponse resp = req.GetResponse()) { }
+                } catch { }
+            }
+            Thread.Sleep(300);
+            try {
+                foreach (Process p in Process.GetProcessesByName("ForgeLlamaStudio")) {
+                    try {
+                        if (!p.HasExited) {
+                            p.Kill();
+                            p.WaitForExit(3000);
+                        }
+                    } catch { }
+                }
+            } catch { }
+        }
+
+        public static void LaunchInstalledApp(string installDir) {
+            string exePath = Path.Combine(installDir, "ForgeLlamaStudio.exe");
+            if (File.Exists(exePath)) {
+                ProcessStartInfo psi = new ProcessStartInfo();
+                psi.FileName = exePath;
+                psi.WorkingDirectory = installDir;
+                psi.UseShellExecute = true;
+                Process.Start(psi);
+            }
+        }
+
         public static void RunInstall(string installDir, string modelsDir, bool desktopShortcut, bool startMenuShortcut, bool launchAfter, bool autoInstallEngine, Action<int, string> onProgress) {
             Action<int, string> report = delegate(int pct, string msg) {
                 if (onProgress != null) onProgress(pct, msg);
             };
+
+            report(5, "Closing previous ForgeLlama Studio UI instance...");
+            StopRunningStudioInstances();
 
             report(10, "Preparing installation directory...");
             Directory.CreateDirectory(installDir);
@@ -207,12 +247,8 @@ namespace ForgeLlamaSetup {
 
             report(100, "Installation complete!");
 
-            if (launchAfter && File.Exists(exePath)) {
-                ProcessStartInfo psi = new ProcessStartInfo();
-                psi.FileName = exePath;
-                psi.WorkingDirectory = installDir;
-                psi.UseShellExecute = true;
-                Process.Start(psi);
+            if (launchAfter && onProgress == null) {
+                LaunchInstalledApp(installDir);
             }
         }
 
@@ -498,7 +534,7 @@ namespace ForgeLlamaSetup {
 
             Thread t = new Thread(delegate() {
                 try {
-                    InstallerCore.RunInstall(dir, mdir, desk, sm, launch, autoEng, delegate(int pct, string msg) {
+                    InstallerCore.RunInstall(dir, mdir, desk, sm, false, autoEng, delegate(int pct, string msg) {
                         BeginInvoke((Action)delegate {
                             _progress.Value = Math.Max(0, Math.Min(100, pct));
                             _lblStatus.Text = msg;
@@ -511,7 +547,14 @@ namespace ForgeLlamaSetup {
                         _btnInstall.BackColor = Color.FromArgb(16, 185, 129);
                         _btnInstall.Text = "Finish";
                         _btnInstall.Enabled = true;
-                        if (launch) Close();
+                        if (launch) {
+                            try {
+                                InstallerCore.LaunchInstalledApp(dir);
+                            } catch (Exception lex) {
+                                MessageBox.Show(this, "ForgeLlama Studio was installed, but could not launch automatically:\n\n" + lex.Message, "ForgeLlama Studio Setup", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                            }
+                            Close();
+                        }
                     });
                 } catch (Exception ex) {
                     BeginInvoke((Action)delegate {

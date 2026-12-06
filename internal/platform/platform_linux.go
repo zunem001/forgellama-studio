@@ -328,6 +328,23 @@ func FindChromiumBrowser() string {
 	return ""
 }
 
+func CurrentDesktopName() string { return "" }
+
+func ShowErrorDialog(title, msg string) {
+	fmt.Fprintf(os.Stderr, "%s: %s\n", title, msg)
+}
+
+func openPlatformAppWindow(urlStr, profileDir string) error {
+	_ = os.MkdirAll(profileDir, 0755)
+	if browser := FindChromiumBrowser(); browser != "" {
+		cmd := exec.Command(browser, ChromiumAppArgs(urlStr, profileDir)...)
+		if err := cmd.Start(); err == nil {
+			return nil
+		}
+	}
+	return OpenURL(urlStr)
+}
+
 func OpenURL(u string) error {
 	return exec.Command("xdg-open", u).Start()
 }

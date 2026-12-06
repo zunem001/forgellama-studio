@@ -61,12 +61,12 @@ jobs:
       - name: Package macOS Apple Silicon (arm64) .app & .dmg
         run: |
           chmod +x ./installer/macos/package-macos.sh
-          ./installer/macos/package-macos.sh arm64 1.2.0
+          ./installer/macos/package-macos.sh arm64 1.2.1
       - name: Verify real macOS binary self-test & Metal hardware profiling
         run: |
           "./dist/ForgeLlama Studio.app/Contents/MacOS/ForgeLlamaStudio" --self-test --data-dir="$RUNNER_TEMP/forge-macos-data"
       - name: Package macOS Intel (x64) .app & .dmg
-        run: ./installer/macos/package-macos.sh amd64 1.2.0
+        run: ./installer/macos/package-macos.sh amd64 1.2.1
       - uses: actions/upload-artifact@v4
         with:
           name: macos-dist
