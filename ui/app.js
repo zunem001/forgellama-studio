@@ -3,8 +3,11 @@
   const RING_CIRC = 2 * Math.PI * 27;
 
   const state = {
+    apiBase: "",
+    backendOffline: false,
     status: null,
     config: null,
+    engineDetails: null,
     presets: [],
     selectedPresetId: null,
     configDirty: false,
@@ -100,6 +103,75 @@
     return Array.isArray(v) ? v : (v ? [v] : []);
   }
 
+  /* ---------- Self-Healing Backend Transport (Multi-Port Failover + Auto-Wake) ---------- */
+  const BACKEND_PORTS = [18765, 18766, 18767, 27121, 27122];
+
+  async function probePort(port) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 700);
+    try {
+      const r = await fetch(`http://127.0.0.1:${port}/api/ping`, { cache: "no-store", signal: ctrl.signal });
+      if (!r.ok) return null;
+      const j = await r.json();
+      if (j && j.ok && (j.app === "forgellama-studio" || j.app === "forge-launcher")) {
+        return `http://127.0.0.1:${port}`;
+      }
+    } catch {}
+    finally { clearTimeout(timer); }
+    return null;
+  }
+
+  async function discoverLiveBackend() {
+    const results = await Promise.all(BACKEND_PORTS.map(probePort));
+    const found = results.find(Boolean);
+    if (found) {
+      const curOrigin = window.location.origin;
+      state.apiBase = (found === curOrigin) ? "" : found;
+      state.backendOffline = false;
+      if ($("connDot")) $("connDot").classList.remove("offline");
+      return true;
+    }
+    return false;
+  }
+
+  async function wakeBackendService() {
+    try {
+      const ifr = document.createElement("iframe");
+      ifr.style.display = "none";
+      ifr.src = "forgellama://wake";
+      document.body.appendChild(ifr);
+      setTimeout(() => ifr.remove(), 2000);
+    } catch {}
+    for (let i = 0; i < 8; i++) {
+      await new Promise((res) => setTimeout(res, 450));
+      if (await discoverLiveBackend()) return true;
+    }
+    return false;
+  }
+
+  async function apiFetch(path, opts, allowWake) {
+    const url = (state.apiBase || "") + path;
+    try {
+      const resp = await fetch(url, opts);
+      state.backendOffline = false;
+      return resp;
+    } catch (err) {
+      // Attempt instant multi-port failover before surfacing an error
+      if (await discoverLiveBackend()) {
+        return fetch((state.apiBase || "") + path, opts);
+      }
+      if (allowWake) {
+        toast("Reconnecting to ForgeLlama Studio background service…");
+        if (await wakeBackendService()) {
+          toast("Reconnected to ForgeLlama Studio");
+          return fetch((state.apiBase || "") + path, opts);
+        }
+      }
+      state.backendOffline = true;
+      throw err;
+    }
+  }
+
   function copyText(text, label) {
     if (!text) return;
     if (navigator.clipboard && navigator.clipboard.writeText) {
@@ -170,9 +242,25 @@
     }
     state.prevState = effectiveStatus;
 
-    $("buildBadge").textContent = s.buildInfo
-      ? `llama.cpp ${s.buildInfo} · CUDA`
-      : `llama-server · port ${s.port || 9931}`;
+    const backendTag = (s.gpuBackend || "cpu").toUpperCase();
+    const engInfo = s.engine || {};
+    const docInfo = engInfo.doctor || {};
+    const buildBadge = $("buildBadge");
+    const buildTxt = s.buildInfo
+      ? `llama.cpp ${s.buildInfo} · ${backendTag}`
+      : (docInfo.installedBuild ? `llama.cpp ${docInfo.installedBuild} · ${backendTag}` : `llama-server · port ${s.port || 9931}`);
+    buildBadge.textContent = docInfo.missingCudart
+      ? `${buildTxt} · ⚠ CUDA Runtime Missing`
+      : (engInfo.updateAvailable && engInfo.latestTag ? `${buildTxt} · ↑ ${engInfo.latestTag}` : buildTxt);
+    buildBadge.classList.toggle("has-issue", !!docInfo.missingCudart || !s.serverExists);
+    buildBadge.classList.toggle("has-update", !docInfo.missingCudart && !!engInfo.updateAvailable);
+
+    const engDot = $("engSubDot");
+    if (engDot) {
+      const showDot = !s.serverExists || !!docInfo.missingCudart || !!engInfo.updateAvailable || !!engInfo.installing;
+      engDot.classList.toggle("hidden", !showDot);
+      engDot.classList.toggle("warn", !s.serverExists || !!docInfo.missingCudart);
+    }
 
     const ep = s.endpoint || `http://127.0.0.1:${s.port || 9931}/v1`;
     $("endpointText").textContent = ep.replace(/^https?:\/\//, "");
@@ -365,6 +453,19 @@
   function renderAlertStrip(s, effectiveStatus) {
     const strip = $("alertStrip");
     const actions = $("alertActions");
+    if (state.backendOffline) {
+      strip.classList.remove("hidden");
+      strip.dataset.kind = "warn";
+      $("alertIcon").textContent = "!";
+      $("alertText").textContent = "ForgeLlama Studio background service is not reachable on this port. Click Reconnect to auto-discover or wake it.";
+      actions.innerHTML = `<button class="mini-btn accent" id="alWakeBackend">Reconnect / Wake</button>`;
+      $("alWakeBackend").onclick = async () => {
+        const ok = (await discoverLiveBackend()) || (await wakeBackendService());
+        if (ok) { toast("Reconnected to ForgeLlama Studio"); await pollStatus(); }
+        else toast("Launch ForgeLlama Studio from the Start Menu or Desktop to resume");
+      };
+      return;
+    }
     if (s.lastError && effectiveStatus === "error") {
       strip.classList.remove("hidden");
       strip.dataset.kind = "error";
@@ -372,7 +473,7 @@
       $("alertText").textContent = s.lastError;
       actions.innerHTML = `<button class="mini-btn" id="alViewLog">View Console</button><button class="mini-btn" id="alDismissErr">Dismiss</button>`;
       $("alViewLog").onclick = () => switchTab("console");
-      $("alDismissErr").onclick = async () => { await fetch("/api/clear-error", { method: "POST" }); await pollStatus(); };
+      $("alDismissErr").onclick = async () => { await apiFetch("/api/clear-error", { method: "POST" }, true); await pollStatus(); };
       return;
     }
     if (s.warning) {
@@ -399,52 +500,215 @@
     const strip = $("engineStrip");
     if (!strip) return;
     const eng = s.engine || {};
-    const needInstall = !s.serverExists || eng.installing;
-    strip.classList.toggle("hidden", !needInstall);
-    if (!needInstall) return;
+    const doc = eng.doctor || {};
+    const missingCudart = !!doc.missingCudart;
+    const needStrip = !s.serverExists || eng.installing || missingCudart;
+    strip.classList.toggle("hidden", !needStrip);
+    if (eng.installing && state.activeTab === "models" && state.modelsSub === "engine") {
+      renderEngineLiveCard(eng);
+    }
+    if (!needStrip) return;
 
     const btn = $("btnInstallEngine");
+    const btnCancel = $("btnCancelEngine");
     const progWrap = $("engProgWrap");
     if (eng.installing) {
-      $("engTitle").textContent = `Installing llama.cpp (${eng.variant || "auto"})…`;
+      $("engTitle").textContent = `Installing llama.cpp runtime (${eng.variant || "auto"})…`;
       $("engSub").textContent = eng.stage || "Downloading official release…";
       progWrap.classList.remove("hidden");
       $("engProgText").textContent = `${Math.round(eng.progressPct || 0)}%`;
       $("engBarFill").style.width = `${Math.max(4, Math.min(100, eng.progressPct || 0))}%`;
       btn.disabled = true;
       btn.textContent = "Installing…";
+      if (btnCancel) btnCancel.classList.remove("hidden");
     } else if (eng.error) {
       $("engTitle").textContent = "Engine installation failed";
       $("engSub").textContent = eng.error;
       progWrap.classList.add("hidden");
+      if (btnCancel) btnCancel.classList.add("hidden");
       btn.disabled = false;
       btn.textContent = "Retry Install";
+      btn.onclick = () => installEngine({});
+    } else if (missingCudart) {
+      $("engTitle").textContent = "Missing NVIDIA CUDA Runtime (cudart + cuBLAS DLLs)";
+      $("engSub").textContent = `Detected ggml-cuda without companion cudart libraries. Click to download & repair (${eng.variant || "win-cuda-12.4-x64"}).`;
+      progWrap.classList.add("hidden");
+      if (btnCancel) btnCancel.classList.add("hidden");
+      btn.disabled = false;
+      btn.textContent = "Repair CUDA Runtime";
+      btn.onclick = () => installEngine({ cudartOnly: true });
     } else {
       $("engTitle").textContent = "Local llama.cpp engine not found";
-      $("engSub").textContent = `Auto-detected target: ${eng.variant || "native"} — click to download & configure automatically.`;
+      const cudaNote = (eng.variant || "").includes("cuda") ? " (includes llama.cpp + NVIDIA cudart runtime)" : "";
+      $("engSub").textContent = `Auto-detected compatible stack: ${eng.variant || "native"}${cudaNote}.`;
       progWrap.classList.add("hidden");
+      if (btnCancel) btnCancel.classList.add("hidden");
       btn.disabled = false;
-      btn.textContent = "Install llama.cpp Engine";
+      btn.textContent = "Install Compatible Stack";
+      btn.onclick = () => installEngine({});
     }
   }
 
-  async function installEngine() {
-    $("btnInstallEngine").disabled = true;
+  async function loadEngineStatus() {
     try {
-      const r = await fetch("/api/engine/install", { method: "POST" });
+      const r = await apiFetch("/api/engine/status", { cache: "no-store" }, false);
+      if (!r.ok) return;
+      state.engineDetails = await r.json();
+      renderEngineView();
+    } catch {}
+  }
+
+  function renderEngineLiveCard(eng) {
+    const liveCard = $("engLiveCard");
+    if (!liveCard) return;
+    if (!eng || !eng.installing) {
+      liveCard.classList.add("hidden");
+      return;
+    }
+    liveCard.classList.remove("hidden");
+    $("engLiveStage").textContent = eng.stage || "Installing llama.cpp runtime…";
+    const spd = eng.speedMBps > 0 ? ` · ${Number(eng.speedMBps).toFixed(1)} MB/s` : "";
+    const mb = eng.totalMB > 0 ? `${Number(eng.downloadedMB || 0).toFixed(1)} / ${Number(eng.totalMB).toFixed(1)} MB` : "";
+    $("engLiveMeta").textContent = `${Math.round(eng.progressPct || 0)}%${mb ? " · " + mb : ""}${spd}`;
+    $("engLiveBar").style.width = `${Math.max(4, Math.min(100, eng.progressPct || 0))}%`;
+  }
+
+  function renderEngineView() {
+    const eng = state.engineDetails || (state.status && state.status.engine);
+    if (!eng) return;
+    const doc = eng.doctor || {};
+
+    // Compatibility header
+    const gpuName = eng.gpuName || (state.status && state.status.gpuName) || "CPU-Only System";
+    $("engGpuHeadline").textContent = `${shortGpuName(gpuName)} · Compatible Stack: ${eng.variant || "native"}`;
+    const pill = $("engCompatPill");
+    if (doc.missingCudart) {
+      pill.textContent = "⚠ CUDA Runtime Missing";
+      pill.className = "pill fit-large";
+    } else if (doc.healthy) {
+      pill.textContent = eng.updateAvailable ? `✓ Healthy · Update ${eng.latestTag} Ready` : "✓ Runtime Verified";
+      pill.className = "pill fit-gpu";
+    } else {
+      pill.textContent = "Setup Required";
+      pill.className = "pill partial";
+    }
+
+    const cudaTxt = eng.cudaMaxVer ? `Driver ${eng.gpuDriver || ""} supports up to CUDA ${eng.cudaMaxVer}. ` : "";
+    $("engCompatSub").textContent = `${cudaTxt}ForgeLlama automatically pairs llama.cpp with matching GPU/CUDA runtime libraries and checks compatibility before install.`;
+
+    const hwChips = [];
+    if (eng.gpuDriver) hwChips.push(`<span class="adv-spec-chip">Driver ${escHtml(eng.gpuDriver)}</span>`);
+    if (eng.cudaMaxVer) hwChips.push(`<span class="adv-spec-chip">CUDA ≤ ${escHtml(eng.cudaMaxVer)}</span>`);
+    if (doc.installedBuild) hwChips.push(`<span class="adv-spec-chip">Installed ${escHtml(doc.installedBuild)}</span>`);
+    if (eng.latestTag) hwChips.push(`<span class="adv-spec-chip">Upstream ${escHtml(eng.latestTag)}</span>`);
+    $("engHwChips").innerHTML = hwChips.join("");
+
+    renderEngineLiveCard(eng);
+
+    // Doctor panel
+    $("engDocPath").textContent = doc.installed
+      ? `${doc.binaryPath}${doc.installedBuild ? " · " + doc.installedBuild : ""}${doc.compilerInfo ? " · " + doc.compilerInfo : ""}`
+      : `Target path: ${eng.path || "Managed engine folder"} (not installed yet)`;
+
+    const btnRepair = $("btnRepairCudart");
+    const btnUpd = $("btnUpdateRecommended");
+    btnRepair.classList.toggle("hidden", !doc.missingCudart || !!eng.installing);
+    btnUpd.classList.toggle("hidden", !!eng.installing || (doc.healthy && !eng.updateAvailable));
+    if (!doc.installed) {
+      btnUpd.textContent = `Install ${eng.variant || "Recommended"} (${eng.latestTag || "Latest"})`;
+    } else if (eng.updateAvailable) {
+      btnUpd.textContent = `Install ${eng.latestTag} into Managed Engine`;
+    }
+
+    const checksGrid = $("engChecksGrid");
+    const checks = toArr(doc.components);
+    checksGrid.innerHTML = checks.map((c) => {
+      const cls = c.present ? "ok" : (c.required ? "miss-req" : "opt");
+      const icon = c.present ? "✓" : (c.required ? "✗" : "·");
+      return `
+        <div class="eng-check ${cls}">
+          <span class="eng-chk-icon">${icon}</span>
+          <div class="eng-chk-body">
+            <div class="eng-chk-name">${escHtml(c.label)}</div>
+            <div class="eng-chk-det">${escHtml(c.detail)}</div>
+          </div>
+        </div>
+      `;
+    }).join("");
+
+    // Official release catalog
+    $("engLatestTag").textContent = eng.latestTag ? `Release ${eng.latestTag}` : "Offline";
+    const grid = $("engVariantsGrid");
+    const vars = toArr(eng.variants);
+    if (vars.length === 0) {
+      grid.innerHTML = `<div class="log-empty">Could not load upstream ggml-org/llama.cpp release catalog. Click <strong>Re-check</strong> when online.</div>`;
+      return;
+    }
+
+    grid.innerHTML = "";
+    vars.forEach((v) => {
+      const card = document.createElement("div");
+      card.className = "eng-var-card" + (v.recommended ? " recommended" : "") + (!v.compatible ? " incompat" : "");
+      const badgeHtml = v.recommended
+        ? `<span class="pill rec">★ Recommended for Your Hardware</span>`
+        : (v.compatible ? `<span class="pill fit-gpu">✓ Compatible</span>` : `<span class="pill fit-large">⚠ Incompatible</span>`);
+      const filesHtml = toArr(v.assets).map((a, idx) =>
+        `<span class="eng-file-chip ${a.role === "cudart" ? "cudart" : ""}">${idx + 1}. ${escHtml(a.name)} (${Number(a.sizeMB || 0).toFixed(1)} MB)</span>`
+      ).join("");
+
+      card.innerHTML = `
+        <div class="eng-var-left">
+          <div class="eng-var-head">
+            <span class="eng-var-title">${escHtml(v.label)}</span>
+            <span class="pill quant">${escHtml(v.id)}</span>
+            ${badgeHtml}
+          </div>
+          <div class="eng-var-desc">${escHtml(v.description)}</div>
+          <div class="eng-var-note">${escHtml(v.compatNote)}</div>
+          <div class="eng-var-files">${filesHtml}</div>
+        </div>
+        <div class="eng-var-right">
+          <span class="eng-var-size">${Number(v.totalSizeMB || 0).toFixed(0)} MB</span>
+          <button class="mini-btn ${v.recommended ? "accent" : ""} btn-inst-var" ${eng.installing ? "disabled" : ""}>${v.compatible ? "Install Stack" : "Install Anyway"}</button>
+        </div>
+      `;
+      card.querySelector(".btn-inst-var").onclick = () => installEngine({ variant: v.id });
+      grid.appendChild(card);
+    });
+  }
+
+  async function installEngine(opts) {
+    const payload = opts || {};
+    if ($("btnInstallEngine")) $("btnInstallEngine").disabled = true;
+    try {
+      const r = await apiFetch("/api/engine/install", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload)
+      }, true);
       const j = await r.json();
       if (!j.ok) toast(j.error || "Could not start engine install");
-      else toast("Installing official llama.cpp engine…");
+      else toast(payload.cudartOnly ? "Downloading & repairing NVIDIA CUDA Runtime (cudart)…" : "Downloading complete official llama.cpp runtime stack…");
       await pollStatus();
+      await loadEngineStatus();
     } catch {
       toast("Engine install request failed");
     }
   }
 
+  async function cancelEngineInstall() {
+    try {
+      await apiFetch("/api/engine/cancel", { method: "POST" }, false);
+      toast("Engine download cancelled");
+      await pollStatus();
+      await loadEngineStatus();
+    } catch {}
+  }
+
   /* ---------- Hardware Advisor ---------- */
   async function loadAdvisor() {
     try {
-      const r = await fetch("/api/advisor", { cache: "no-store" });
+      const r = await apiFetch("/api/advisor", { cache: "no-store" }, false);
       if (!r.ok) return;
       state.advisorReport = await r.json();
       renderAdvisor();
@@ -524,17 +788,19 @@
   /* ---------- Polling ---------- */
   async function pollStatus() {
     try {
-      const r = await fetch("/api/status", { cache: "no-store" });
+      const r = await apiFetch("/api/status", { cache: "no-store" }, false);
       if (!r.ok) throw new Error("HTTP " + r.status);
       applyStatus(await r.json());
     } catch {
+      state.backendOffline = true;
       $("connDot").classList.add("offline");
+      renderAlertStrip(state.status || {}, (state.status && state.status.status) || "stopped");
     }
   }
 
   async function pollLog() {
     try {
-      const r = await fetch("/api/log?n=350", { cache: "no-store" });
+      const r = await apiFetch("/api/log?n=350", { cache: "no-store" }, false);
       if (!r.ok) return;
       const j = await r.json();
       const text = j.text || "";
@@ -546,7 +812,7 @@
 
   async function pollDownloads() {
     try {
-      const r = await fetch("/api/downloads", { cache: "no-store" });
+      const r = await apiFetch("/api/downloads", { cache: "no-store" }, false);
       if (!r.ok) return;
       const j = await r.json();
       const jobs = toArr(j.jobs);
@@ -615,7 +881,7 @@
   /* ---------- Models Library & Safe Delete ---------- */
   async function loadLocalModels() {
     try {
-      const r = await fetch("/api/models", { cache: "no-store" });
+      const r = await apiFetch("/api/models", { cache: "no-store" }, false);
       if (!r.ok) return;
       const j = await r.json();
       state.localModels = toArr(j.models);
@@ -695,11 +961,11 @@
     const btn = $("btnConfirmDelete");
     btn.disabled = true;
     try {
-      const r = await fetch("/api/models/delete", {
+      const r = await apiFetch("/api/models/delete", {
         method: "POST",
         headers: { "Content-Type": "application/json; charset=utf-8" },
         body: JSON.stringify({ id: m.id, forceStop: !!m.inUse })
-      });
+      }, true);
       const j = await r.json();
       if (!j.ok) {
         toast(j.error || "Delete failed");
@@ -775,11 +1041,11 @@
 
       el.querySelectorAll("[data-act]").forEach((b) => {
         b.onclick = async () => {
-          await fetch("/api/downloads/action", {
+          await apiFetch("/api/downloads/action", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ id: job.id, action: b.dataset.act })
-          });
+          }, true);
           await pollDownloads();
           await loadLocalModels();
         };
@@ -795,7 +1061,7 @@
     const box = $("hfResults");
     box.innerHTML = `<div class="log-empty">Searching Hugging Face Hub…</div>`;
     try {
-      const r = await fetch(`/api/hf/search?q=${encodeURIComponent(q)}&sort=${encodeURIComponent(sort)}`, { cache: "no-store" });
+      const r = await apiFetch(`/api/hf/search?q=${encodeURIComponent(q)}&sort=${encodeURIComponent(sort)}`, { cache: "no-store" }, false);
       const j = await r.json();
       if (!j.ok) {
         box.innerHTML = `<div class="log-empty">${escHtml(j.error || "Search failed")}</div>`;
@@ -843,7 +1109,7 @@
     const det = $("hfDetail");
     det.innerHTML = `<div class="log-empty">Inspecting GGUF files in <code>${escHtml(repoId)}</code>…</div>`;
     try {
-      const r = await fetch(`/api/hf/repo?repo=${encodeURIComponent(repoId)}`, { cache: "no-store" });
+      const r = await apiFetch(`/api/hf/repo?repo=${encodeURIComponent(repoId)}`, { cache: "no-store" }, false);
       const j = await r.json();
       if (!j.ok) {
         det.innerHTML = `<div class="log-empty">${escHtml(j.error || "Could not load repository")}</div>`;
@@ -929,7 +1195,7 @@
             if (mm && !mm.installed) selectedMm = mm;
           }
           try {
-            const resp = await fetch("/api/downloads/start", {
+            const resp = await apiFetch("/api/downloads/start", {
               method: "POST",
               headers: { "Content-Type": "application/json; charset=utf-8" },
               body: JSON.stringify({
@@ -939,7 +1205,7 @@
                 files: toArr(q.files),
                 mmproj: selectedMm
               })
-            });
+            }, true);
             const res = await resp.json();
             if (!res.ok) {
               toast(res.error || "Could not start download");
@@ -961,7 +1227,7 @@
   /* ---------- HF Token Modal ---------- */
   async function loadTokenStatus() {
     try {
-      const r = await fetch("/api/hf/token", { cache: "no-store" });
+      const r = await apiFetch("/api/hf/token", { cache: "no-store" }, false);
       const j = await r.json();
       const btn = $("btnHfToken");
       btn.textContent = j.hasToken ? "HF Token ✓" : "HF Token";
@@ -972,11 +1238,11 @@
 
   async function saveHfToken(val) {
     try {
-      const r = await fetch("/api/hf/token", {
+      const r = await apiFetch("/api/hf/token", {
         method: "POST",
         headers: { "Content-Type": "application/json; charset=utf-8" },
         body: JSON.stringify({ token: val })
-      });
+      }, true);
       const j = await r.json();
       if (j.ok) {
         toast(val ? "Hugging Face token saved" : "Hugging Face token cleared");
@@ -998,7 +1264,7 @@
     $("btnPower").disabled = true;
     $("btnRestart").disabled = true;
     try {
-      const r = await fetch(running ? "/api/stop" : "/api/start", { method: "POST" });
+      const r = await apiFetch(running ? "/api/stop" : "/api/start", { method: "POST" }, true);
       const j = await r.json();
       if (j.warning) toast(j.warning);
       else if (!j.ok && j.error) toast(j.error);
@@ -1008,7 +1274,7 @@
       await pollLog();
       await loadLocalModels();
     } catch {
-      toast("Could not reach Forge backend");
+      toast("ForgeLlama background service is offline — click Reconnect / Wake or relaunch ForgeLlama Studio");
     } finally {
       state.busyPower = false;
       $("btnPower").disabled = false;
@@ -1023,7 +1289,7 @@
     $("btnRestart").disabled = true;
     toast("Restarting llama-server…");
     try {
-      const r = await fetch("/api/restart", { method: "POST" });
+      const r = await apiFetch("/api/restart", { method: "POST" }, true);
       const j = await r.json();
       if (j.warning) toast(j.warning);
       else if (!j.ok && j.error) toast(j.error);
@@ -1034,7 +1300,7 @@
       await pollLog();
       await loadLocalModels();
     } catch {
-      toast("Restart request failed");
+      toast("Restart failed — ForgeLlama background service is offline");
     } finally {
       state.busyPower = false;
       $("btnPower").disabled = false;
@@ -1108,7 +1374,7 @@
 
   async function loadConfig() {
     try {
-      const r = await fetch("/api/config", { cache: "no-store" });
+      const r = await apiFetch("/api/config", { cache: "no-store" }, false);
       const j = await r.json();
       state.config = j;
       state.presets = toArr(j.presets);
@@ -1191,11 +1457,11 @@
       activePreset: state.selectedPresetId || ""
     };
     try {
-      const r = await fetch("/api/config", {
+      const r = await apiFetch("/api/config", {
         method: "POST",
         headers: { "Content-Type": "application/json; charset=utf-8" },
         body: JSON.stringify(body)
-      });
+      }, true);
       const j = await r.json();
       if (!j.ok) { toast(j.error || "Save failed"); return false; }
       updatePathBadges(j.llamaServerExists, j.modelDirExists);
@@ -1362,11 +1628,11 @@
       $("bElapsed").textContent = `${totalElapsed.toFixed(2)}s`;
 
       if (finalDecode > 0 || finalPrefill > 0) {
-        fetch("/api/client-metrics", {
+        apiFetch("/api/client-metrics", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ decodeTps: finalDecode, prefillTps: finalPrefill, tokens: finalTok })
-        }).catch(() => {});
+        }, false).catch(() => {});
       }
     } catch (err) {
       if (err.name === "AbortError") toast("Stream stopped");
@@ -1469,6 +1735,7 @@ console.log(response.choices[0].message.content);`;
       loadAdvisor();
       loadLocalModels();
       pollDownloads();
+      if (state.modelsSub === "engine") loadEngineStatus();
       if (state.modelsSub === "hub" && !state.hfLoadedOnce) searchHf("");
     }
   }
@@ -1478,6 +1745,7 @@ console.log(response.choices[0].message.content);`;
     $("modelsSubTabs").querySelectorAll(".seg").forEach((b) => b.classList.toggle("active", b.dataset.sub === sub));
     document.querySelectorAll(".models-subview").forEach((v) => v.classList.toggle("active", v.id === `sub-${sub}`));
     if (sub === "advisor") loadAdvisor();
+    if (sub === "engine") loadEngineStatus();
     if (sub === "hub" && !state.hfLoadedOnce) searchHf("");
     if (sub === "local") loadLocalModels();
   }
@@ -1485,7 +1753,13 @@ console.log(response.choices[0].message.content);`;
   /* ---------- Wiring ---------- */
   $("btnPower").onclick = togglePower;
   $("btnRestart").onclick = restartServer;
-  if ($("btnInstallEngine")) $("btnInstallEngine").onclick = installEngine;
+  if ($("buildBadge")) $("buildBadge").onclick = () => { switchTab("models"); switchModelsSub("engine"); };
+  if ($("btnInstallEngine")) $("btnInstallEngine").onclick = () => installEngine({});
+  if ($("btnCancelEngine")) $("btnCancelEngine").onclick = cancelEngineInstall;
+  if ($("btnCancelEngineCard")) $("btnCancelEngineCard").onclick = cancelEngineInstall;
+  if ($("btnRepairCudart")) $("btnRepairCudart").onclick = () => installEngine({ cudartOnly: true });
+  if ($("btnUpdateRecommended")) $("btnUpdateRecommended").onclick = () => installEngine({});
+  if ($("btnRefreshEngine")) $("btnRefreshEngine").onclick = async () => { await loadEngineStatus(); toast("Runtime health refreshed"); };
   $("advCatChips").querySelectorAll(".hf-chip").forEach((c) => {
     c.onclick = () => {
       $("advCatChips").querySelectorAll(".hf-chip").forEach((x) => x.classList.toggle("active", x === c));
@@ -1494,10 +1768,10 @@ console.log(response.choices[0].message.content);`;
     };
   });
   $("chkShowAllAdv").onchange = (e) => { state.advisorShowAll = !!e.target.checked; renderAdvisor(); };
-  $("btnChat").onclick = () => fetch("/api/open-chat", { method: "POST" });
+  $("btnChat").onclick = () => apiFetch("/api/open-chat", { method: "POST" }, true).catch(() => toast("ForgeLlama service offline"));
   $("btnCopyEndpoint").onclick = () => copyText($("endpointText").dataset.full || "http://127.0.0.1:9931/v1", "Endpoint copied");
-  $("btnOpenModels").onclick = () => fetch("/api/open-folder", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ target: "models" }) });
-  $("btnOpenLogs").onclick = () => fetch("/api/open-folder", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ target: "logs" }) });
+  $("btnOpenModels").onclick = () => apiFetch("/api/open-folder", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ target: "models" }) }, true).catch(() => {});
+  $("btnOpenLogs").onclick = () => apiFetch("/api/open-folder", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ target: "logs" }) }, true).catch(() => {});
   $("btnHelp").onclick = () => $("helpModal").classList.remove("hidden");
   $("btnCloseHelp").onclick = () => $("helpModal").classList.add("hidden");
   $("helpModal").onclick = (e) => { if (e.target.id === "helpModal") $("helpModal").classList.add("hidden"); };
@@ -1527,7 +1801,7 @@ console.log(response.choices[0].message.content);`;
     toast("Models refreshed");
   };
   $("btnClearFinishedDl").onclick = async () => {
-    await fetch("/api/downloads/action", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: "", action: "clear" }) });
+    await apiFetch("/api/downloads/action", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: "", action: "clear" }) }, false);
     await pollDownloads();
   };
 
@@ -1620,7 +1894,7 @@ console.log(response.choices[0].message.content);`;
   };
   $("btnCreateShortcut").onclick = async () => {
     try {
-      const r = await fetch("/api/create-shortcut", { method: "POST" });
+      const r = await apiFetch("/api/create-shortcut", { method: "POST" }, true);
       const j = await r.json();
       toast(j.ok ? "Created 'ForgeLlama Studio' shortcut on Desktop" : (j.error || "Could not create shortcut"));
     } catch { toast("Failed to create shortcut"); }
@@ -1663,7 +1937,7 @@ console.log(response.choices[0].message.content);`;
     const k = e.key.toLowerCase();
     if (k === "l") { e.preventDefault(); togglePower(); }
     else if (k === "r") { e.preventDefault(); restartServer(); }
-    else if (k === "o") { e.preventDefault(); fetch("/api/open-chat", { method: "POST" }); }
+    else if (k === "o") { e.preventDefault(); apiFetch("/api/open-chat", { method: "POST" }, true).catch(() => {}); }
     else if (k === "c") { e.preventDefault(); copyText($("endpointText").dataset.full || "http://127.0.0.1:9931/v1", "Endpoint copied"); }
     else if (k === "z") { e.preventDefault(); $("shell").classList.toggle("wb-maximized"); }
     else if (k === "1") switchTab("console");
@@ -1678,6 +1952,7 @@ console.log(response.choices[0].message.content);`;
     pollStatus();
     pollLog();
     loadAdvisor();
+    loadEngineStatus();
     loadLocalModels();
     pollDownloads();
     loadTokenStatus();
@@ -1687,5 +1962,6 @@ console.log(response.choices[0].message.content);`;
   setInterval(() => {
     const hasActive = state.downloads.some((d) => d.status === "downloading" || d.status === "queued");
     if (hasActive || state.activeTab === "models") pollDownloads();
+    if (state.status && state.status.engine && state.status.engine.installing) loadEngineStatus();
   }, 1000);
 })();

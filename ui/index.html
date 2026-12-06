@@ -39,7 +39,7 @@
             <span class="sep">/</span>
             <span class="subtitle">Studio</span>
           </div>
-          <div class="brand-meta" id="buildBadge">llama.cpp local engine</div>
+          <button class="brand-meta brand-meta-btn" id="buildBadge" type="button" title="Inspect llama.cpp engine & GPU/CUDA runtime">llama.cpp local engine</button>
         </div>
       </div>
 
@@ -146,6 +146,7 @@
               <span class="mono" id="engProgText">0%</span>
               <div class="eng-bar"><i id="engBarFill"></i></div>
             </div>
+            <button class="btn btn-secondary sm hidden" id="btnCancelEngine">Cancel</button>
             <button class="btn btn-primary sm" id="btnInstallEngine">Install llama.cpp Engine</button>
           </div>
         </div>
@@ -314,6 +315,7 @@
               <button class="seg active" data-sub="advisor">★ Hardware Advisor</button>
               <button class="seg" data-sub="local">Installed Models <span class="seg-count" id="localModelCount">0</span></button>
               <button class="seg" data-sub="hub">Hugging Face Hub</button>
+              <button class="seg" data-sub="engine">⚙ Engine &amp; Runtime <span class="seg-dot hidden" id="engSubDot"></span></button>
             </div>
             <div class="toolbar-spacer"></div>
             <div class="disk-pill mono" id="diskSpacePill">Disk — GB free</div>
@@ -400,6 +402,60 @@
                 <div class="hf-detail-empty">
                   <div class="be-title">Select a Hugging Face repository</div>
                   <div class="be-desc">Inspect all GGUF quantizations, multi-shard totals, vision projectors (<code>mmproj</code>), and live hardware fit badges for your GPU &amp; RAM before downloading.</div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Sub-view C: llama.cpp Engine & GPU/CUDA Runtime Manager -->
+          <div class="models-subview" id="sub-engine">
+            <div class="eng-mgr-scroll">
+              <div class="eng-compat-banner" id="engCompatBanner">
+                <div class="eng-cb-left">
+                  <div class="adv-tier-row">
+                    <span class="adv-tier" id="engGpuHeadline">Profiling GPU &amp; Driver Compatibility…</span>
+                    <span class="pill fit-gpu" id="engCompatPill">Auto</span>
+                  </div>
+                  <div class="adv-summary" id="engCompatSub">Checking official ggml-org/llama.cpp binaries and NVIDIA CUDA runtime (cudart) requirements…</div>
+                </div>
+                <div class="adv-specs mono" id="engHwChips"></div>
+              </div>
+
+              <div class="eng-live-card hidden" id="engLiveCard">
+                <div class="eng-live-top">
+                  <strong id="engLiveStage">Installing official llama.cpp runtime…</strong>
+                  <div class="eng-live-actions">
+                    <span class="mono" id="engLiveMeta">0%</span>
+                    <button class="mini-btn danger" id="btnCancelEngineCard">Cancel</button>
+                  </div>
+                </div>
+                <div class="dl-bar"><i id="engLiveBar" style="width:0%"></i></div>
+              </div>
+
+              <div class="eng-doctor-card">
+                <div class="eng-sec-head">
+                  <div>
+                    <div class="eng-sec-title">Installed Runtime Health &amp; Dependency Doctor</div>
+                    <div class="eng-sec-sub mono" id="engDocPath">Scanning llama-server path…</div>
+                  </div>
+                  <div class="eng-doc-actions">
+                    <button class="mini-btn accent hidden" id="btnRepairCudart">Repair Missing CUDA Runtime (cudart)</button>
+                    <button class="mini-btn accent hidden" id="btnUpdateRecommended">Install / Update Recommended Stack</button>
+                    <button class="mini-btn" id="btnRefreshEngine">Re-check</button>
+                  </div>
+                </div>
+                <div class="eng-checks-grid" id="engChecksGrid"></div>
+              </div>
+
+              <div class="eng-catalog-section">
+                <div class="eng-sec-head">
+                  <div>
+                    <div class="eng-sec-title">Official <code>ggml-org/llama.cpp</code> Runtime Bundles <span class="pill quant" id="engLatestTag">Checking…</span></div>
+                    <div class="eng-sec-sub">CUDA bundles automatically download &amp; verify BOTH <code>llama.cpp</code> and matching NVIDIA <code>cudart</code> / cuBLAS runtime libraries together.</div>
+                  </div>
+                </div>
+                <div class="eng-variants-grid" id="engVariantsGrid">
+                  <div class="log-empty">Loading official upstream llama.cpp release catalog…</div>
                 </div>
               </div>
             </div>

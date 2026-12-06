@@ -26,9 +26,21 @@ var (
 	reAnsi     = regexp.MustCompile(`\x1B\[[0-9;?]*[ -/]*[@-~]`)
 	rePromptEv = regexp.MustCompile(`(?i)prompt eval time\s*=.*?(\d+(?:\.\d+)?)\s*tokens per second`)
 	reDecodeEv = regexp.MustCompile(`(?i)eval time\s*=.*?(\d+(?:\.\d+)?)\s*tokens per second`)
-	reAlias    = regexp.MustCompile(`(?:^|\s)(?:--alias|-a)\s+"?([^\s"]+)"?`)
-	reModelArg = regexp.MustCompile(`(?:^|\s)(?:-m|--model)\s+(?:"([^"]+)"|(\S+))`)
+	reAlias      = regexp.MustCompile(`(?:^|\s)(?:--alias|-a)\s+"?([^\s"]+)"?`)
+	reModelArg   = regexp.MustCompile(`(?:^|\s)(?:-m|--model)\s+(?:"([^"]+)"|(\S+))`)
+	reNvidiaDrv  = regexp.MustCompile(`(?i)(?:Driver|KMD)\s+Version:\s*([0-9]+(?:\.[0-9]+)+)`)
+	reNvidiaCuda = regexp.MustCompile(`(?i)CUDA(?:\s+UMD)?\s+Version:\s*([0-9]+\.[0-9]+)`)
 )
+
+func ParseNvidiaSmiHeader(text string) (driverVer, cudaVer string) {
+	if m := reNvidiaDrv.FindStringSubmatch(text); len(m) == 2 {
+		driverVer = strings.TrimSpace(m[1])
+	}
+	if m := reNvidiaCuda.FindStringSubmatch(text); len(m) == 2 {
+		cudaVer = strings.TrimSpace(m[1])
+	}
+	return driverVer, cudaVer
+}
 
 type Modalities struct {
 	Vision    bool `json:"vision"`
@@ -74,6 +86,8 @@ type Snapshot struct {
 	GPUPowerW          *float64             `json:"gpuPowerW"`
 	GPUName            string               `json:"gpuName,omitempty"`
 	GPUBackend         string               `json:"gpuBackend"`
+	GPUDriver          string               `json:"gpuDriver,omitempty"`
+	CUDAMaxVer         string               `json:"cudaMaxVer,omitempty"`
 	UnifiedMemory      bool                 `json:"unifiedMemory"`
 	RAMUsedGB          float64              `json:"ramUsedGB"`
 	RAMTotalGB         float64              `json:"ramTotalGB"`
@@ -108,6 +122,8 @@ type Service struct {
 	hasNvidia   bool
 	gpuName     string
 	gpuBackend  string
+	gpuDriver   string
+	cudaMaxVer  string
 	vramUsed    int
 	vramTotal   int
 	gpuUtil     int
@@ -264,6 +280,7 @@ func (s *Service) QueryGPUOnceSync() {
 	if err == nil {
 		line := strings.SplitN(strings.TrimSpace(string(out)), "\n", 2)[0]
 		if s.parseNvidiaCSV(line) {
+			s.queryNvidiaHeaderOnce()
 			return
 		}
 	}
@@ -287,6 +304,26 @@ func (s *Service) QueryGPUOnceSync() {
 		s.gpuBackend = backend
 	}
 	s.mu.Unlock()
+}
+
+func (s *Service) queryNvidiaHeaderOnce() {
+	cmd := exec.Command("nvidia-smi")
+	hideCmdWindow(cmd)
+	out, err := cmd.Output()
+	if err != nil {
+		return
+	}
+	drv, cuda := ParseNvidiaSmiHeader(string(out))
+	if drv != "" || cuda != "" {
+		s.mu.Lock()
+		if drv != "" {
+			s.gpuDriver = drv
+		}
+		if cuda != "" {
+			s.cudaMaxVer = cuda
+		}
+		s.mu.Unlock()
+	}
 }
 
 func (s *Service) StartBackground() {
@@ -666,6 +703,8 @@ func (s *Service) PollOnce() {
 	specs.HasGPU = hasGPU
 	specs.GPUName = s.gpuName
 	specs.GPUBackend = backend
+	specs.GPUDriver = s.gpuDriver
+	specs.CUDAMaxVer = s.cudaMaxVer
 	specs.VRAMUsedMiB = s.vramUsed
 	specs.VRAMTotalMiB = s.vramTotal
 	specs.GPUUtil = s.gpuUtil
@@ -707,6 +746,8 @@ func (s *Service) PollOnce() {
 		GPUPowerW:          gPowPtr,
 		GPUName:            s.gpuName,
 		GPUBackend:         backend,
+		GPUDriver:          s.gpuDriver,
+		CUDAMaxVer:         s.cudaMaxVer,
 		UnifiedMemory:      s.unifiedMem,
 		RAMUsedGB:          baseSpecs.RAMUsedGB,
 		RAMTotalGB:         baseSpecs.RAMTotalGB,

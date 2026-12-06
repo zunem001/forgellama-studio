@@ -29,7 +29,7 @@ import (
 	"github.com/zunem001/forgellama-studio/internal/telemetry"
 )
 
-const AppVersion = "1.0.0"
+const AppVersion = "1.1.0"
 
 //go:embed ui
 var embeddedUI embed.FS
@@ -55,10 +55,20 @@ type App struct {
 func main() {
 	selfTest := flag.Bool("self-test", false, "Run read-only diagnostics and exit")
 	noBrowser := flag.Bool("no-browser", false, "Start without opening the desktop app window")
+	bgWake := flag.Bool("background-wake", false, "Start silently in tray after protocol wake-up")
 	showVer := flag.Bool("version", false, "Print version and exit")
 	dataDirFlag := flag.String("data-dir", "", "Override configuration and logs directory")
 	portFlag := flag.Int("port", 0, "Override UI HTTP port")
 	flag.Parse()
+
+	for _, arg := range flag.Args() {
+		if strings.HasPrefix(strings.ToLower(arg), "forgellama://") {
+			*bgWake = true
+		}
+	}
+	if *bgWake {
+		*noBrowser = true
+	}
 
 	if *showVer {
 		fmt.Printf("ForgeLlama Studio v%s\n", AppVersion)
@@ -98,6 +108,10 @@ func main() {
 		return
 	}
 
+	if exe, err := os.Executable(); err == nil {
+		platform.EnsureWakeProtocol(exe)
+	}
+
 	_ = config.Save(dataDir, cfg)
 
 	app.telemetry = telemetry.NewService(cfg.ServerPort, app.logPath, app.pidPath, cfg.Flags)
@@ -105,6 +119,16 @@ func main() {
 	app.telemetry.PollOnce()
 	app.telemetry.StartBackground()
 	defer app.telemetry.Stop()
+
+	if !fileExists(cfg.LlamaServer) && config.ShouldAutoInstallEngine(dataDir) {
+		snap := app.telemetry.GetSnapshot()
+		_ = app.engineInst.StartInstall(engine.InstallOptions{DataDir: dataDir}, snap.Specs, func(binPath string) {
+			c := config.Load(dataDir)
+			c.LlamaServer = binPath
+			_ = config.Save(dataDir, c)
+			app.telemetry.PollOnce()
+		})
+	}
 
 	app.downloads = hf.NewDownloadManager(cfg.HFToken)
 	defer app.downloads.Stop()
@@ -120,7 +144,7 @@ func main() {
 	mux := http.NewServeMux()
 	app.registerRoutes(mux)
 
-	app.httpServer = &http.Server{Handler: mux}
+	app.httpServer = &http.Server{Handler: localhostCORSMiddleware(mux)}
 	go func() {
 		if err := app.httpServer.Serve(ln); err != nil && err != http.ErrServerClosed {
 			fmt.Fprintf(os.Stderr, "HTTP server error: %v\n", err)
@@ -340,6 +364,8 @@ func (a *App) registerRoutes(mux *http.ServeMux) {
 			"gpuPowerW":          snap.GPUPowerW,
 			"gpuName":            snap.GPUName,
 			"gpuBackend":         snap.GPUBackend,
+			"gpuDriver":          snap.GPUDriver,
+			"cudaMaxVer":         snap.CUDAMaxVer,
 			"unifiedMemory":      snap.UnifiedMemory,
 			"ramUsedGB":          snap.RAMUsedGB,
 			"ramTotalGB":         snap.RAMTotalGB,
@@ -519,7 +545,9 @@ func (a *App) registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/engine/status", func(w http.ResponseWriter, r *http.Request) {
 		cfg := config.Load(a.dataDir)
 		snap := a.telemetry.GetSnapshot()
-		writeJSON(w, 200, a.engineInst.GetStatus(cfg, snap.Specs))
+		st := a.engineInst.GetDetailedStatus(cfg, snap.Specs)
+		st.AutoInstallWanted = config.ShouldAutoInstallEngine(a.dataDir)
+		writeJSON(w, 200, st)
 	})
 
 	mux.HandleFunc("/api/engine/install", func(w http.ResponseWriter, r *http.Request) {
@@ -527,11 +555,27 @@ func (a *App) registerRoutes(mux *http.ServeMux) {
 			http.Error(w, "method not allowed", 405)
 			return
 		}
+		var body struct {
+			Variant    string `json:"variant"`
+			TargetDir  string `json:"targetDir"`
+			CudartOnly bool   `json:"cudartOnly"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		cfg := config.Load(a.dataDir)
 		snap := a.telemetry.GetSnapshot()
-		err := a.engineInst.StartInstall(a.dataDir, snap.Specs, func(binPath string) {
-			cfg := config.Load(a.dataDir)
-			cfg.LlamaServer = binPath
-			_ = config.Save(a.dataDir, cfg)
+		targetDir := strings.TrimSpace(body.TargetDir)
+		if body.CudartOnly && targetDir == "" && cfg.LlamaServer != "" {
+			targetDir = filepath.Dir(cfg.LlamaServer)
+		}
+		err := a.engineInst.StartInstall(engine.InstallOptions{
+			DataDir:    a.dataDir,
+			Variant:    body.Variant,
+			TargetDir:  targetDir,
+			CudartOnly: body.CudartOnly,
+		}, snap.Specs, func(binPath string) {
+			c := config.Load(a.dataDir)
+			c.LlamaServer = binPath
+			_ = config.Save(a.dataDir, c)
 			a.telemetry.PollOnce()
 		})
 		if err != nil {
@@ -539,6 +583,15 @@ func (a *App) registerRoutes(mux *http.ServeMux) {
 			return
 		}
 		writeJSON(w, 200, map[string]any{"ok": true})
+	})
+
+	mux.HandleFunc("/api/engine/cancel", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "POST" {
+			http.Error(w, "method not allowed", 405)
+			return
+		}
+		ok := a.engineInst.CancelInstall()
+		writeJSON(w, 200, map[string]any{"ok": ok})
 	})
 
 	mux.HandleFunc("/api/models", func(w http.ResponseWriter, r *http.Request) {
@@ -956,6 +1009,23 @@ func uniquePorts(in ...int) []int {
 		out = append(out, p)
 	}
 	return out
+}
+
+func localhostCORSMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		origin := r.Header.Get("Origin")
+		if origin != "" && (strings.HasPrefix(origin, "http://127.0.0.1:") || strings.HasPrefix(origin, "http://localhost:") || origin == "http://127.0.0.1" || origin == "http://localhost") {
+			w.Header().Set("Access-Control-Allow-Origin", origin)
+			w.Header().Set("Vary", "Origin")
+			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+			w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
+			if r.Method == "OPTIONS" {
+				w.WriteHeader(204)
+				return
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 func serveEmbedded(w http.ResponseWriter, fsys fs.FS, name, contentType string) {

@@ -28,8 +28,28 @@ type Config struct {
 }
 
 type InstallDefaults struct {
-	ModelDir    string `json:"modelDir"`
-	LlamaServer string `json:"llamaServer"`
+	ModelDir          string `json:"modelDir"`
+	LlamaServer       string `json:"llamaServer"`
+	AutoInstallEngine bool   `json:"autoInstallEngine"`
+}
+
+func ShouldAutoInstallEngine(dataDir string) bool {
+	var paths []string
+	if exe, err := os.Executable(); err == nil {
+		paths = append(paths, filepath.Join(filepath.Dir(exe), "install-defaults.json"))
+	}
+	if dataDir != "" {
+		paths = append(paths, filepath.Join(dataDir, "install-defaults.json"))
+	}
+	for _, p := range paths {
+		if raw, err := os.ReadFile(p); err == nil {
+			var d InstallDefaults
+			if json.Unmarshal(bytesTrimBOM(raw), &d) == nil && d.AutoInstallEngine {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 var (

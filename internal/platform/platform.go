@@ -18,6 +18,8 @@ type SystemSpecs struct {
 	RAMTotalGB    float64 `json:"ramTotalGB"`
 	GPUName       string  `json:"gpuName"`
 	GPUBackend    string  `json:"gpuBackend"` // cuda, metal, vulkan, rocm, cpu
+	GPUDriver     string  `json:"gpuDriver,omitempty"`
+	CUDAMaxVer    string  `json:"cudaMaxVer,omitempty"`
 	VRAMUsedMiB   int     `json:"vramUsedMiB"`
 	VRAMTotalMiB  int     `json:"vramTotalMiB"`
 	GPUUtil       int     `json:"gpuUtil"`

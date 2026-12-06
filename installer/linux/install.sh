@@ -34,9 +34,15 @@ if [ -f "$SCRIPT_DIR/forgellama.png" ]; then
   cp "$SCRIPT_DIR/forgellama.png" "$PREFIX/forgellama.png"
 fi
 
+AUTO_ENGINE="true"
+if command -v nvidia-smi >/dev/null 2>&1; then
+  echo "Detected NVIDIA GPU — ForgeLlama Studio will pair llama.cpp + CUDA runtime (cudart) automatically."
+fi
+
 cat > "$PREFIX/install-defaults.json" <<JSON
 {
-  "modelDir": "${MODELS_DIR}"
+  "modelDir": "${MODELS_DIR}",
+  "autoInstallEngine": ${AUTO_ENGINE}
 }
 JSON
 

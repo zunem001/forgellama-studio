@@ -41,6 +41,7 @@ namespace ForgeLlamaUninstall {
             } catch { }
 
             try { Registry.CurrentUser.DeleteSubKeyTree(RegKey, false); } catch { }
+            try { Registry.CurrentUser.DeleteSubKeyTree(@"Software\Classes\forgellama", false); } catch { }
 
             foreach (string fn in new string[] { "ForgeLlamaStudio.exe", "forgellama.ico", "install-defaults.json" }) {
                 try {

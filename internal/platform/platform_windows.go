@@ -24,14 +24,17 @@ var (
 	modAdvapi32 = syscall.NewLazyDLL("advapi32.dll")
 	modShell32  = syscall.NewLazyDLL("shell32.dll")
 
-	procGlobalMemoryStatusEx = modKernel32.NewProc("GlobalMemoryStatusEx")
-	procGetSystemTimes       = modKernel32.NewProc("GetSystemTimes")
-	procGetDiskFreeSpaceExW  = modKernel32.NewProc("GetDiskFreeSpaceExW")
-	procGetExtendedTcpTable  = modIphlpapi.NewProc("GetExtendedTcpTable")
-	procGetProcessMemoryInfo = modPsapi.NewProc("GetProcessMemoryInfo")
-	procRegOpenKeyExW        = modAdvapi32.NewProc("RegOpenKeyExW")
-	procRegQueryValueExW     = modAdvapi32.NewProc("RegQueryValueExW")
-	procRegCloseKey          = modAdvapi32.NewProc("RegCloseKey")
+	procGlobalMemoryStatusEx      = modKernel32.NewProc("GlobalMemoryStatusEx")
+	procGetSystemTimes            = modKernel32.NewProc("GetSystemTimes")
+	procGetDiskFreeSpaceExW       = modKernel32.NewProc("GetDiskFreeSpaceExW")
+	procQueryFullProcessImageName = modKernel32.NewProc("QueryFullProcessImageNameW")
+	procGetExtendedTcpTable       = modIphlpapi.NewProc("GetExtendedTcpTable")
+	procGetProcessMemoryInfo      = modPsapi.NewProc("GetProcessMemoryInfo")
+	procRegOpenKeyExW             = modAdvapi32.NewProc("RegOpenKeyExW")
+	procRegCreateKeyExW           = modAdvapi32.NewProc("RegCreateKeyExW")
+	procRegSetValueExW            = modAdvapi32.NewProc("RegSetValueExW")
+	procRegQueryValueExW          = modAdvapi32.NewProc("RegQueryValueExW")
+	procRegCloseKey               = modAdvapi32.NewProc("RegCloseKey")
 )
 
 type memoryStatusEx struct {
@@ -304,14 +307,27 @@ func GetProcessName(pid int) string {
 	if pid <= 0 {
 		return ""
 	}
-	cmd := exec.Command("powershell.exe", "-NoProfile", "-WindowStyle", "Hidden", "-Command",
-		fmt.Sprintf("(Get-Process -Id %d -ErrorAction SilentlyContinue).ProcessName", pid))
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
-	out, err := cmd.Output()
+	const procQueryLimitedInfo = 0x1000
+	h, err := syscall.OpenProcess(procQueryLimitedInfo, false, uint32(pid))
 	if err != nil {
 		return ""
 	}
-	return strings.TrimSpace(string(out))
+	defer syscall.CloseHandle(h)
+
+	var buf [1024]uint16
+	size := uint32(len(buf))
+	r, _, _ := procQueryFullProcessImageName.Call(
+		uintptr(h),
+		0,
+		uintptr(unsafe.Pointer(&buf[0])),
+		uintptr(unsafe.Pointer(&size)),
+	)
+	if r == 0 || size == 0 {
+		return ""
+	}
+	fullPath := syscall.UTF16ToString(buf[:size])
+	base := filepath.Base(fullPath)
+	return strings.TrimSuffix(base, filepath.Ext(base))
 }
 
 func DetectFallbackGPU() (name string, vramMiB int, backend string) {
@@ -438,11 +454,78 @@ func StopPID(pid int) error {
 	if pid <= 0 {
 		return nil
 	}
+	const procTerminate = 0x0001
+	const procSynchronize = 0x00100000
+	if h, err := syscall.OpenProcess(procTerminate|procSynchronize, false, uint32(pid)); err == nil {
+		errTerm := syscall.TerminateProcess(h, 1)
+		if errTerm == nil {
+			_, _ = syscall.WaitForSingleObject(h, 2500)
+			_ = syscall.CloseHandle(h)
+			return nil
+		}
+		_ = syscall.CloseHandle(h)
+	}
+	// Fallback: force kill process tree via taskkill (no visible console window)
+	cmd := exec.Command("taskkill.exe", "/F", "/T", "/PID", strconv.Itoa(pid))
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	if err := cmd.Run(); err == nil {
+		return nil
+	}
 	p, err := os.FindProcess(pid)
 	if err != nil {
 		return err
 	}
 	return p.Kill()
+}
+
+func EnsureWakeProtocol(exePath string) {
+	if strings.TrimSpace(exePath) == "" {
+		return
+	}
+	const hkeyCurrentUser = 0x80000001
+	const keyWrite = 0x20006
+	const regSZ = 1
+
+	setVal := func(subKey, name, val string) {
+		skPtr, err := syscall.UTF16PtrFromString(subKey)
+		if err != nil {
+			return
+		}
+		var hKey uintptr
+		var disp uint32
+		r, _, _ := procRegCreateKeyExW.Call(
+			hkeyCurrentUser,
+			uintptr(unsafe.Pointer(skPtr)),
+			0, 0, 0, keyWrite, 0,
+			uintptr(unsafe.Pointer(&hKey)),
+			uintptr(unsafe.Pointer(&disp)),
+		)
+		if r != 0 {
+			return
+		}
+		defer procRegCloseKey.Call(hKey)
+		var namePtr *uint16
+		if name != "" {
+			namePtr, _ = syscall.UTF16PtrFromString(name)
+		}
+		valU16, err := syscall.UTF16FromString(val)
+		if err != nil || len(valU16) == 0 {
+			return
+		}
+		procRegSetValueExW.Call(
+			hKey,
+			uintptr(unsafe.Pointer(namePtr)),
+			0,
+			regSZ,
+			uintptr(unsafe.Pointer(&valU16[0])),
+			uintptr(len(valU16)*2),
+		)
+	}
+
+	setVal(`Software\Classes\forgellama`, "", "URL:ForgeLlama Studio Protocol")
+	setVal(`Software\Classes\forgellama`, "URL Protocol", "")
+	setVal(`Software\Classes\forgellama\DefaultIcon`, "", fmt.Sprintf(`"%s",0`, exePath))
+	setVal(`Software\Classes\forgellama\shell\open\command`, "", fmt.Sprintf(`"%s" --background-wake "%%1"`, exePath))
 }
 
 func FindChromiumBrowser() string {

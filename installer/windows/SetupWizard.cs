@@ -19,6 +19,7 @@ namespace ForgeLlamaSetup {
             bool silent = false;
             bool noShortcuts = false;
             bool noLaunch = false;
+            bool autoEngine = true;
             string cliDir = null;
             string cliModels = null;
 
@@ -27,6 +28,7 @@ namespace ForgeLlamaSetup {
                 if (a.Equals("--silent", StringComparison.OrdinalIgnoreCase) || a.Equals("/S", StringComparison.OrdinalIgnoreCase)) silent = true;
                 else if (a.Equals("--no-shortcuts", StringComparison.OrdinalIgnoreCase)) noShortcuts = true;
                 else if (a.Equals("--no-launch", StringComparison.OrdinalIgnoreCase)) noLaunch = true;
+                else if (a.Equals("--no-auto-engine", StringComparison.OrdinalIgnoreCase)) autoEngine = false;
                 else if (a.StartsWith("--dir=", StringComparison.OrdinalIgnoreCase)) cliDir = a.Substring(6).Trim('"');
                 else if (a.StartsWith("--models-dir=", StringComparison.OrdinalIgnoreCase)) cliModels = a.Substring(13).Trim('"');
             }
@@ -35,7 +37,7 @@ namespace ForgeLlamaSetup {
                 string installDir = string.IsNullOrEmpty(cliDir) ? InstallerCore.DefaultInstallDir() : cliDir;
                 string modelsDir = string.IsNullOrEmpty(cliModels) ? InstallerCore.DefaultModelsDir() : cliModels;
                 try {
-                    InstallerCore.RunInstall(installDir, modelsDir, !noShortcuts, !noShortcuts, !noLaunch, null);
+                    InstallerCore.RunInstall(installDir, modelsDir, !noShortcuts, !noShortcuts, !noLaunch, autoEngine, null);
                     return 0;
                 } catch (Exception ex) {
                     Console.Error.WriteLine("Setup failed: " + ex.Message);
@@ -50,8 +52,41 @@ namespace ForgeLlamaSetup {
 
     static class InstallerCore {
         public const string AppName = "ForgeLlama Studio";
-        public const string Version = "1.0.0";
+        public const string Version = "1.1.0";
         public const string RegKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\ForgeLlamaStudio";
+        public const string ProtoKey = @"Software\Classes\forgellama";
+
+        public static string DetectHardwareRuntimeSummary(string modelsDir) {
+            string gpuLabel = "";
+            string stackLabel = "llama.cpp CPU Multi-ISA (win-cpu-x64)";
+            try {
+                ProcessStartInfo psi = new ProcessStartInfo("nvidia-smi", "--query-gpu=name --format=csv,noheader");
+                psi.UseShellExecute = false;
+                psi.RedirectStandardOutput = true;
+                psi.CreateNoWindow = true;
+                using (Process p = Process.Start(psi)) {
+                    if (p != null) {
+                        string line = p.StandardOutput.ReadLine();
+                        p.WaitForExit(1800);
+                        if (!string.IsNullOrEmpty(line)) {
+                            gpuLabel = line.Trim();
+                            stackLabel = "llama.cpp + NVIDIA CUDA Runtime (cudart + cuBLAS)";
+                        }
+                    }
+                }
+            } catch { }
+
+            bool hasExistingServer = !string.IsNullOrEmpty(modelsDir) && File.Exists(Path.Combine(modelsDir, "llama-server.exe"));
+            bool hasExistingCudart = !string.IsNullOrEmpty(modelsDir) && Directory.Exists(modelsDir) && Directory.GetFiles(modelsDir, "cublas64_*.dll").Length > 0;
+
+            if (hasExistingServer && (string.IsNullOrEmpty(gpuLabel) || hasExistingCudart)) {
+                return "✓ Existing llama.cpp runtime detected in " + modelsDir + (string.IsNullOrEmpty(gpuLabel) ? "" : "  ·  " + gpuLabel);
+            }
+            if (!string.IsNullOrEmpty(gpuLabel)) {
+                return "Detected: " + gpuLabel + "  →  " + stackLabel;
+            }
+            return "Compatible runtime: " + stackLabel + " (Vulkan/CUDA auto-selected on launch)";
+        }
 
         public static string DefaultInstallDir() {
             string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
@@ -78,7 +113,7 @@ namespace ForgeLlamaSetup {
             return "";
         }
 
-        public static void RunInstall(string installDir, string modelsDir, bool desktopShortcut, bool startMenuShortcut, bool launchAfter, Action<int, string> onProgress) {
+        public static void RunInstall(string installDir, string modelsDir, bool desktopShortcut, bool startMenuShortcut, bool launchAfter, bool autoInstallEngine, Action<int, string> onProgress) {
             Action<int, string> report = delegate(int pct, string msg) {
                 if (onProgress != null) onProgress(pct, msg);
             };
@@ -121,7 +156,7 @@ namespace ForgeLlamaSetup {
 
             report(76, "Saving initial configuration...");
             string escapedModelDir = (modelsDir ?? "").Replace("\\", "\\\\").Replace("\"", "\\\"");
-            string defaultsJson = "{\n  \"modelDir\": \"" + escapedModelDir + "\"\n}\n";
+            string defaultsJson = "{\n  \"modelDir\": \"" + escapedModelDir + "\",\n  \"autoInstallEngine\": " + (autoInstallEngine ? "true" : "false") + "\n}\n";
             File.WriteAllText(Path.Combine(installDir, "install-defaults.json"), defaultsJson, new UTF8Encoding(false));
 
             string exePath = Path.Combine(installDir, "ForgeLlamaStudio.exe");
@@ -141,7 +176,7 @@ namespace ForgeLlamaSetup {
                 CreateShortcut(Path.Combine(folder, "Uninstall " + AppName + ".lnk"), uninstPath, installDir, icoPath, "Uninstall " + AppName);
             }
 
-            report(92, "Registering in Windows Installed Apps...");
+            report(92, "Registering in Windows Installed Apps & Wake Protocol...");
             using (RegistryKey key = Registry.CurrentUser.CreateSubKey(RegKey)) {
                 if (key != null) {
                     key.SetValue("DisplayName", AppName);
@@ -155,6 +190,20 @@ namespace ForgeLlamaSetup {
                     key.SetValue("EstimatedSize", 14500, RegistryValueKind.DWord);
                 }
             }
+            try {
+                using (RegistryKey pk = Registry.CurrentUser.CreateSubKey(ProtoKey)) {
+                    if (pk != null) {
+                        pk.SetValue("", "URL:ForgeLlama Studio Protocol");
+                        pk.SetValue("URL Protocol", "");
+                    }
+                }
+                using (RegistryKey ik = Registry.CurrentUser.CreateSubKey(ProtoKey + @"\DefaultIcon")) {
+                    if (ik != null) ik.SetValue("", "\"" + exePath + "\",0");
+                }
+                using (RegistryKey ck = Registry.CurrentUser.CreateSubKey(ProtoKey + @"\shell\open\command")) {
+                    if (ck != null) ck.SetValue("", "\"" + exePath + "\" --background-wake \"%1\"");
+                }
+            } catch { }
 
             report(100, "Installation complete!");
 
@@ -189,6 +238,8 @@ namespace ForgeLlamaSetup {
         private TextBox _txtModelsDir;
         private Label _lblInstallFree;
         private Label _lblModelsFree;
+        private Label _lblHwDetect;
+        private CheckBox _chkAutoEngine;
         private CheckBox _chkDesktop;
         private CheckBox _chkStartMenu;
         private CheckBox _chkLaunch;
@@ -200,7 +251,7 @@ namespace ForgeLlamaSetup {
 
         public SetupForm(string initialDir, string initialModels) {
             Text = "ForgeLlama Studio Setup";
-            Size = new Size(560, 445);
+            Size = new Size(572, 502);
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false;
             StartPosition = FormStartPosition.CenterScreen;
@@ -268,7 +319,25 @@ namespace ForgeLlamaSetup {
             btnBrowseModels.Click += delegate { PickFolder(_txtModelsDir, "Choose folder for storing GGUF models"); };
             Controls.Add(btnBrowseModels);
 
-            y += 44;
+            y += 40;
+            Panel hwBox = new Panel();
+            hwBox.Location = new Point(24, y);
+            hwBox.Size = new Size(504, 34);
+            hwBox.BackColor = Color.FromArgb(18, 24, 38);
+            Controls.Add(hwBox);
+
+            _lblHwDetect = new Label();
+            _lblHwDetect.Text = "Detecting GPU & compatible llama.cpp + CUDA runtime...";
+            _lblHwDetect.ForeColor = Color.FromArgb(125, 211, 252);
+            _lblHwDetect.Font = new Font("Segoe UI", 8.5f, FontStyle.Bold);
+            _lblHwDetect.Location = new Point(10, 8);
+            _lblHwDetect.Size = new Size(484, 18);
+            hwBox.Controls.Add(_lblHwDetect);
+
+            y += 42;
+            _chkAutoEngine = MakeCheck("Auto-install compatible llama.cpp + GPU/CUDA Runtime (cudart) if missing", true, 24, y);
+            Controls.Add(_chkAutoEngine);
+            y += 26;
             _chkDesktop = MakeCheck("Create Desktop Shortcut (ForgeLlama Studio)", true, 24, y);
             Controls.Add(_chkDesktop);
             y += 26;
@@ -313,6 +382,20 @@ namespace ForgeLlamaSetup {
             Controls.Add(_btnInstall);
 
             UpdateFreeLabels();
+            string mdirInit = _txtModelsDir.Text;
+            Thread hwThread = new Thread(delegate() {
+                string summary = InstallerCore.DetectHardwareRuntimeSummary(mdirInit);
+                try {
+                    if (!IsDisposed) {
+                        BeginInvoke((Action)delegate {
+                            _lblHwDetect.Text = summary;
+                            if (summary.StartsWith("✓")) _lblHwDetect.ForeColor = Color.FromArgb(52, 211, 153);
+                        });
+                    }
+                } catch { }
+            });
+            hwThread.IsBackground = true;
+            hwThread.Start();
         }
 
         private Label MakeFieldLabel(string text, int x, int y) {
@@ -398,10 +481,11 @@ namespace ForgeLlamaSetup {
             bool desk = _chkDesktop.Checked;
             bool sm = _chkStartMenu.Checked;
             bool launch = _chkLaunch.Checked;
+            bool autoEng = _chkAutoEngine.Checked;
 
             Thread t = new Thread(delegate() {
                 try {
-                    InstallerCore.RunInstall(dir, mdir, desk, sm, launch, delegate(int pct, string msg) {
+                    InstallerCore.RunInstall(dir, mdir, desk, sm, launch, autoEng, delegate(int pct, string msg) {
                         BeginInvoke((Action)delegate {
                             _progress.Value = Math.Max(0, Math.Min(100, pct));
                             _lblStatus.Text = msg;

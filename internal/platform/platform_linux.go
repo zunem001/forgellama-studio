@@ -22,6 +22,8 @@ func (noopTray) Stop()                {}
 
 func StartTray(_ string, _ TrayCallbacks) TrayController { return noopTray{} }
 
+func EnsureWakeProtocol(_ string) {}
+
 var (
 	cpuMu         sync.Mutex
 	cachedCPUName string
