@@ -117,6 +117,14 @@ type versionCacheEntry struct {
 	output  string
 }
 
+type doctorCacheEntry struct {
+	key        string
+	checkedAt  time.Time
+	dirModUnix int64
+	binModUnix int64
+	report     DoctorReport
+}
+
 type Installer struct {
 	mu           sync.RWMutex
 	installing   bool
@@ -139,6 +147,9 @@ type Installer struct {
 
 	verMu    sync.Mutex
 	verCache map[string]versionCacheEntry
+
+	docMu    sync.Mutex
+	docCache *doctorCacheEntry
 }
 
 var (
@@ -211,6 +222,12 @@ func RecommendedVariant(specs platform.SystemSpecs) string {
 	switch osName {
 	case "windows":
 		if arch == "arm64" {
+			if specs.GPUBackend == "cuda" {
+				return "win-cuda-13.5-arm64"
+			}
+			if specs.GPUBackend == "opencl" || platform.IsSnapdragonHardware(specs.CPUName, specs.GPUName) {
+				return "win-opencl-adreno-arm64"
+			}
 			if specs.HasGPU {
 				return "win-vulkan-arm64"
 			}
@@ -233,8 +250,11 @@ func RecommendedVariant(specs platform.SystemSpecs) string {
 		return "macos-x64"
 	default:
 		if arch == "arm64" {
-			if specs.GPUBackend == "cuda" && cudaNum >= 1305 {
+			if specs.GPUBackend == "cuda" {
 				return "ubuntu-cuda-13.5-arm64"
+			}
+			if specs.GPUBackend == "opencl" || platform.IsSnapdragonHardware(specs.CPUName, specs.GPUName) {
+				return "linux-arm64-snapdragon"
 			}
 			if specs.HasGPU {
 				return "ubuntu-vulkan-arm64"
@@ -348,7 +368,7 @@ func BuildVariantCatalog(rel ghRelease, specs platform.SystemSpecs) []VariantOpt
 }
 
 func matchesOSArch(vid, osName, archSuffix string) bool {
-	if strings.Contains(vid, "android") || strings.Contains(vid, "s390x") || strings.Contains(vid, "snapdragon") || strings.Contains(vid, "adreno") {
+	if strings.Contains(vid, "android") || strings.Contains(vid, "s390x") {
 		return false
 	}
 	switch osName {
@@ -357,7 +377,10 @@ func matchesOSArch(vid, osName, archSuffix string) bool {
 	case "darwin":
 		return strings.HasPrefix(vid, "macos-") && strings.HasSuffix(vid, "-"+archSuffix)
 	default:
-		return strings.HasPrefix(vid, "ubuntu-") && strings.HasSuffix(vid, "-"+archSuffix)
+		if strings.HasPrefix(vid, "ubuntu-") && strings.HasSuffix(vid, "-"+archSuffix) {
+			return true
+		}
+		return archSuffix == "arm64" && vid == "linux-arm64-snapdragon"
 	}
 }
 
@@ -367,16 +390,18 @@ func variantPriority(backend string) int {
 		return 1
 	case "metal":
 		return 1
-	case "vulkan":
+	case "opencl":
 		return 2
-	case "rocm":
+	case "vulkan":
 		return 3
-	case "sycl":
+	case "rocm":
 		return 4
-	case "openvino":
+	case "sycl":
 		return 5
-	default:
+	case "openvino":
 		return 6
+	default:
+		return 7
 	}
 }
 
@@ -389,6 +414,7 @@ func classifyVariant(vid string, assets []ArchiveAsset, totalBytes int64, specs 
 	}
 
 	hasCudart := len(assets) > 1
+	isSnapdragon := platform.IsSnapdragonHardware(specs.CPUName, specs.GPUName)
 
 	switch {
 	case strings.Contains(vid, "-cuda-"):
@@ -398,11 +424,21 @@ func classifyVariant(vid string, assets []ArchiveAsset, totalBytes int64, specs 
 			cver = m[1]
 		}
 		reqNum := parseMajorMinor(cver)
-		opt.Label = fmt.Sprintf("NVIDIA CUDA %s + Runtime (cudart)", cver)
-		if !hasCudart {
-			opt.Label = fmt.Sprintf("NVIDIA CUDA %s", cver)
+		isARM64 := strings.HasSuffix(vid, "-arm64")
+		if isARM64 {
+			if hasCudart {
+				opt.Label = fmt.Sprintf("NVIDIA CUDA %s ARM64 + Runtime (RTX / DGX Spark)", cver)
+			} else {
+				opt.Label = fmt.Sprintf("NVIDIA CUDA %s ARM64 (RTX / DGX Spark)", cver)
+			}
+			opt.Description = "Native ARM64 Blackwell CUDA acceleration for NVIDIA RTX Spark (N1X) & DGX Spark (GB10) — bundles llama.cpp + ARM64 cudart/cuBLAS."
+		} else {
+			opt.Label = fmt.Sprintf("NVIDIA CUDA %s + Runtime (cudart)", cver)
+			if !hasCudart {
+				opt.Label = fmt.Sprintf("NVIDIA CUDA %s", cver)
+			}
+			opt.Description = "Full NVIDIA Tensor Core acceleration — bundles llama.cpp + NVIDIA cudart/cuBLAS libraries."
 		}
-		opt.Description = "Full NVIDIA Tensor Core acceleration — bundles llama.cpp + NVIDIA cudart/cuBLAS libraries."
 		if specs.GPUBackend != "cuda" {
 			opt.Compatible = false
 			opt.CompatNote = "Requires an NVIDIA GPU with CUDA driver"
@@ -413,6 +449,24 @@ func classifyVariant(vid string, assets []ArchiveAsset, totalBytes int64, specs 
 			opt.CompatNote = fmt.Sprintf("Verified compatible with your NVIDIA CUDA %s driver", specs.CUDAMaxVer)
 		} else {
 			opt.CompatNote = fmt.Sprintf("Compatible with NVIDIA drivers supporting CUDA %s+", cver)
+		}
+
+	case strings.Contains(vid, "opencl-adreno") || strings.Contains(vid, "snapdragon"):
+		opt.Backend = "opencl"
+		if strings.HasPrefix(vid, "win-") {
+			opt.Label = "Qualcomm Adreno OpenCL (Snapdragon X / X2)"
+			opt.Description = "Hardware-accelerated Qualcomm Adreno OpenCL kernels engineered for Snapdragon X Elite, X Plus, and X2 Elite Windows on ARM PCs."
+		} else {
+			opt.Label = "Qualcomm Snapdragon ARM64 (Linux)"
+			opt.Description = "Optimized Qualcomm Snapdragon Oryon + Adreno/Hexagon runtime for Linux ARM64 devices."
+		}
+		if isSnapdragon || specs.GPUBackend == "opencl" {
+			opt.CompatNote = "Verified for Qualcomm Snapdragon ARM64 hardware"
+		} else if specs.GPUBackend == "cuda" {
+			opt.Compatible = false
+			opt.CompatNote = "Intended for Qualcomm Snapdragon / Adreno ARM64 systems"
+		} else {
+			opt.CompatNote = "Designed for Qualcomm Snapdragon / Adreno GPUs"
 		}
 
 	case strings.HasPrefix(vid, "macos-"):
@@ -515,6 +569,21 @@ func pickBestRecommended(opts []VariantOption, specs platform.SystemSpecs) {
 				break
 			}
 		}
+	case "opencl":
+		for i, o := range opts {
+			if o.Backend == "opencl" && o.Compatible {
+				bestIdx = i
+				break
+			}
+		}
+		if bestIdx < 0 {
+			for i, o := range opts {
+				if o.Backend == "vulkan" && o.Compatible {
+					bestIdx = i
+					break
+				}
+			}
+		}
 	case "vulkan", "rocm":
 		for i, o := range opts {
 			if o.Backend == "vulkan" && o.Compatible {
@@ -610,6 +679,9 @@ func InspectDirectory(binPath string, specs platform.SystemSpecs, probeVersion f
 		hasLlamaLib  bool
 		cudaLibName  string
 		cudaLibBytes int64
+		openclLibName string
+		openclLibBytes int64
+		npuLibName   string
 		vulkLibName  string
 		vulkLibBytes int64
 		rocmLibName  string
@@ -640,6 +712,13 @@ func InspectDirectory(binPath string, specs platform.SystemSpecs, probeVersion f
 		if strings.Contains(low, "ggml-cuda") && isSharedLib(low) {
 			cudaLibName = name
 			cudaLibBytes = sz
+		}
+		if strings.Contains(low, "ggml-opencl") && isSharedLib(low) {
+			openclLibName = name
+			openclLibBytes = sz
+		}
+		if (strings.Contains(low, "ggml-qnn") || strings.Contains(low, "ggml-hexagon")) && isSharedLib(low) {
+			npuLibName = name
 		}
 		if strings.Contains(low, "ggml-vulkan") && isSharedLib(low) {
 			vulkLibName = name
@@ -697,6 +776,14 @@ func InspectDirectory(binPath string, specs platform.SystemSpecs, probeVersion f
 		gpuPresent = true
 		rep.ActiveBackend = "metal"
 		gpuDetail = fallbackStr(metalLibName, "Apple Metal Unified Memory (built-in)")
+	case openclLibName != "":
+		gpuPresent = true
+		rep.ActiveBackend = "opencl"
+		gpuDetail = fmt.Sprintf("%s (%.1f MB · Adreno OpenCL)", openclLibName, float64(openclLibBytes)/1048576.0)
+	case npuLibName != "":
+		gpuPresent = true
+		rep.ActiveBackend = "npu"
+		gpuDetail = fmt.Sprintf("%s (Hexagon NPU)", npuLibName)
 	case vulkLibName != "":
 		gpuPresent = true
 		rep.ActiveBackend = "vulkan"
@@ -830,8 +917,40 @@ func (in *Installer) GetDetailedStatus(cfg config.Config, specs platform.SystemS
 	return in.buildStatus(cfg, specs, true)
 }
 
+func (in *Installer) inspectCached(binPath string, specs platform.SystemSpecs, bypassCache bool) DoctorReport {
+	key := fmt.Sprintf("%s|%s|%s|%s", binPath, specs.OS, specs.GPUBackend, specs.CUDAMaxVer)
+	var dirMod, binMod int64
+	if binPath != "" {
+		if st, err := os.Stat(binPath); err == nil {
+			binMod = st.ModTime().UnixNano()
+		}
+		if dst, err := os.Stat(filepath.Dir(binPath)); err == nil {
+			dirMod = dst.ModTime().UnixNano()
+		}
+	}
+	if !bypassCache {
+		in.docMu.Lock()
+		c := in.docCache
+		in.docMu.Unlock()
+		if c != nil && c.key == key && c.dirModUnix == dirMod && c.binModUnix == binMod && time.Since(c.checkedAt) < 4*time.Second {
+			return c.report
+		}
+	}
+	rep := InspectDirectory(binPath, specs, in.probeBinaryVersion)
+	in.docMu.Lock()
+	in.docCache = &doctorCacheEntry{
+		key:        key,
+		checkedAt:  time.Now(),
+		dirModUnix: dirMod,
+		binModUnix: binMod,
+		report:     rep,
+	}
+	in.docMu.Unlock()
+	return rep
+}
+
 func (in *Installer) buildStatus(cfg config.Config, specs platform.SystemSpecs, fetchRemote bool) Status {
-	doc := InspectDirectory(cfg.LlamaServer, specs, in.probeBinaryVersion)
+	doc := in.inspectCached(cfg.LlamaServer, specs, fetchRemote)
 	rel := in.getCachedRelease(fetchRemote)
 
 	var variants []VariantOption
@@ -1093,10 +1212,13 @@ func (in *Installer) runInstall(ctx context.Context, targetDir, variant string, 
 		}
 	}
 
-	// Invalidate version cache for newly installed binary
+	// Invalidate version and doctor caches for newly installed binary
 	in.verMu.Lock()
 	delete(in.verCache, finalBin)
 	in.verMu.Unlock()
+	in.docMu.Lock()
+	in.docCache = nil
+	in.docMu.Unlock()
 
 	if onComplete != nil && !cudartOnly {
 		onComplete(finalBin)

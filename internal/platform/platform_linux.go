@@ -266,7 +266,24 @@ func GetProcessName(pid int) string {
 	return GetProcessStats(pid).Name
 }
 
+func readLinuxDeviceModel() string {
+	raw, err := os.ReadFile("/proc/device-tree/model")
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(strings.ReplaceAll(string(raw), "\x00", ""))
+}
+
 func DetectFallbackGPU() (name string, vramMiB int, backend string) {
+	if runtime.GOARCH == "arm64" {
+		cpu := GetCPUName()
+		model := readLinuxDeviceModel()
+		if IsSnapdragonHardware(cpu, model) {
+			_, totGB := GetMemoryGB()
+			vram := int(math.Round(totGB * 1024 * 0.65))
+			return "Qualcomm Adreno GPU (Unified)", vram, "opencl"
+		}
+	}
 	matches, _ := filepath.Glob("/sys/class/drm/card*/device/mem_info_vram_total")
 	for _, m := range matches {
 		if raw, err := os.ReadFile(m); err == nil {
@@ -359,18 +376,39 @@ func CreateDesktopShortcut(_, _ string) (string, error) {
 
 func BaseSystemSpecs() SystemSpecs {
 	used, tot := GetMemoryGB()
-	return SystemSpecs{
-		OS:         runtime.GOOS,
-		Arch:       runtime.GOARCH,
-		CPUName:    GetCPUName(),
-		CPUCores:   runtime.NumCPU(),
-		CPUUtil:    GetCPUPercent(),
-		RAMUsedGB:  used,
-		RAMTotalGB: tot,
-		GPUBackend: "cpu",
-		GPUTempC:   -1,
-		GPUPowerW:  -1,
+	cpu := GetCPUName()
+	model := readLinuxDeviceModel()
+	silicon := "x86_64"
+	if runtime.GOARCH == "arm64" {
+		silicon = "Linux ARM64"
 	}
+	sp := SystemSpecs{
+		OS:          runtime.GOOS,
+		Arch:        runtime.GOARCH,
+		CPUName:     cpu,
+		CPUCores:    runtime.NumCPU(),
+		CPUUtil:     GetCPUPercent(),
+		RAMUsedGB:   used,
+		RAMTotalGB:  tot,
+		GPUBackend:  "cpu",
+		GPUTempC:    -1,
+		GPUPowerW:   -1,
+		SiliconArch: silicon,
+	}
+	if runtime.GOARCH == "arm64" {
+		if IsNvidiaSparkHardware(cpu, model, runtime.GOARCH) {
+			sp.SiliconArch = "NVIDIA Spark ARM64"
+		} else if IsSnapdragonHardware(cpu, model) && tot > 0 {
+			sp.SiliconArch = "Snapdragon ARM64"
+			sp.HasGPU = true
+			sp.UnifiedMemory = true
+			sp.GPUBackend = "opencl"
+			sp.GPUName = "Qualcomm Adreno GPU (Unified)"
+			sp.VRAMTotalMiB = int(math.Round(tot * 1024 * 0.65))
+			sp.VRAMUsedMiB = int(math.Round(used * 1024 * 0.65))
+		}
+	}
+	return sp
 }
 
 func splitCommandArgs(s string) []string {

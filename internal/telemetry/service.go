@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -97,6 +98,9 @@ type Snapshot struct {
 	CPUCores           int                  `json:"cpuCores"`
 	OS                 string               `json:"os"`
 	Arch               string               `json:"arch"`
+	SiliconArch        string               `json:"siliconArch,omitempty"`
+	LogSize            int64                `json:"logSize"`
+	LogModUnix         int64                `json:"logModUnix"`
 	LoadProgress       int                  `json:"loadProgress"`
 	LoadStage          string               `json:"loadStage,omitempty"`
 	LoadMessage        string               `json:"loadMessage,omitempty"`
@@ -119,18 +123,19 @@ type Service struct {
 	lastError     string
 
 	// GPU live state (nvidia-smi stream or fallback)
-	hasNvidia   bool
-	gpuName     string
-	gpuBackend  string
-	gpuDriver   string
-	cudaMaxVer  string
-	vramUsed    int
-	vramTotal   int
-	gpuUtil     int
-	gpuTemp     int
-	gpuPower    float64
-	unifiedMem  bool
-	gpuCmd      *exec.Cmd
+	hasNvidia       bool
+	gpuName         string
+	gpuBackend      string
+	gpuDriver       string
+	cudaMaxVer      string
+	vramUsed        int
+	vramTotal       int
+	gpuUtil         int
+	gpuTemp         int
+	gpuPower        float64
+	unifiedMem      bool
+	nvidiaRAMDerived bool
+	gpuCmd          *exec.Cmd
 
 	// Per-PID cached metadata
 	cachedMetaPID int
@@ -164,9 +169,17 @@ type Service struct {
 
 	latest Snapshot
 	client *http.Client
+
+	subsMu sync.Mutex
+	subs   map[chan Snapshot]struct{}
 }
 
 func NewService(port int, logPath, pidPath, flags string) *Service {
+	tr := &http.Transport{
+		MaxIdleConns:        16,
+		MaxIdleConnsPerHost: 8,
+		IdleConnTimeout:     60 * time.Second,
+	}
 	s := &Service{
 		stopCh:        make(chan struct{}),
 		serverPort:    port,
@@ -184,10 +197,46 @@ func NewService(port int, logPath, pidPath, flags string) *Service {
 		histGpu:       make([]float64, 0, histMax),
 		histCpu:       make([]float64, 0, histMax),
 		histRam:       make([]float64, 0, histMax),
-		client:        &http.Client{Timeout: 800 * time.Millisecond},
+		client:        &http.Client{Timeout: 800 * time.Millisecond, Transport: tr},
+		subs:          map[chan Snapshot]struct{}{},
 	}
 	platform.GetCPUPercent()
 	return s
+}
+
+func (s *Service) Subscribe() (<-chan Snapshot, func()) {
+	ch := make(chan Snapshot, 2)
+	s.subsMu.Lock()
+	s.subs[ch] = struct{}{}
+	s.subsMu.Unlock()
+	unsub := func() {
+		s.subsMu.Lock()
+		if _, ok := s.subs[ch]; ok {
+			delete(s.subs, ch)
+			close(ch)
+		}
+		s.subsMu.Unlock()
+	}
+	return ch, unsub
+}
+
+func (s *Service) broadcast(snap Snapshot) {
+	s.subsMu.Lock()
+	defer s.subsMu.Unlock()
+	for ch := range s.subs {
+		select {
+		case ch <- snap:
+		default:
+			select {
+			case <-ch:
+			default:
+			}
+			select {
+			case ch <- snap:
+			default:
+			}
+		}
+	}
 }
 
 func (s *Service) UpdateConfig(port int, flags string) {
@@ -389,17 +438,58 @@ func (s *Service) gpuLoop() {
 	}
 }
 
-func (s *Service) parseNvidiaCSV(line string) bool {
+type NvidiaSample struct {
+	GPUName       string
+	VRAMUsedMiB   int
+	VRAMTotalMiB  int
+	GPUUtil       int
+	HasGPUUtil    bool
+	GPUTempC      int
+	GPUPowerW     float64
+	UnifiedMemory bool
+	RAMDerived    bool
+}
+
+func ParseNvidiaCSVLine(line string, ramUsedGB, ramTotalGB float64, cpuName, arch string) (NvidiaSample, bool) {
 	parts := strings.Split(strings.TrimSpace(line), ",")
 	if len(parts) < 4 {
-		return false
+		return NvidiaSample{}, false
 	}
-	used, err1 := strconv.ParseFloat(strings.TrimSpace(parts[1]), 64)
-	tot, err2 := strconv.ParseFloat(strings.TrimSpace(parts[2]), 64)
-	util, err3 := strconv.ParseFloat(strings.TrimSpace(parts[3]), 64)
-	if err1 != nil || err2 != nil || tot <= 0 {
-		return false
+	gpuName := strings.TrimSpace(parts[0])
+	if gpuName == "" || strings.HasPrefix(strings.ToLower(gpuName), "nvidia-smi has failed") {
+		return NvidiaSample{}, false
 	}
+
+	used, errUsed := strconv.ParseFloat(strings.TrimSpace(parts[1]), 64)
+	tot, errTot := strconv.ParseFloat(strings.TrimSpace(parts[2]), 64)
+	util, errUtil := strconv.ParseFloat(strings.TrimSpace(parts[3]), 64)
+
+	isSpark := platform.IsNvidiaSparkHardware(cpuName, gpuName, arch)
+	ramDerived := false
+	unified := isSpark || ((errTot != nil || tot <= 0) && arch == "arm64")
+
+	if !unified && (errUsed != nil || errTot != nil || tot <= 0) {
+		return NvidiaSample{}, false
+	}
+	if unified {
+		if errTot != nil || tot <= 0 {
+			if ramTotalGB > 0 {
+				tot = ramTotalGB * 1024.0 * 0.85
+				ramDerived = true
+			}
+		} else if ramTotalGB > 0 && tot >= ramTotalGB*1024.0*0.75 {
+			unified = true
+		}
+		if errUsed != nil || used <= 0 {
+			if ramUsedGB > 0 {
+				used = ramUsedGB * 1024.0 * 0.85
+			}
+		}
+	}
+	if tot <= 0 {
+		return NvidiaSample{}, false
+	}
+
 	temp := -1
 	power := -1.0
 	if len(parts) >= 5 {
@@ -412,18 +502,42 @@ func (s *Service) parseNvidiaCSV(line string) bool {
 			power = math.Round(pv*10) / 10
 		}
 	}
+
+	sample := NvidiaSample{
+		GPUName:       gpuName,
+		VRAMUsedMiB:   int(math.Round(math.Max(0, used))),
+		VRAMTotalMiB:  int(math.Round(tot)),
+		HasGPUUtil:    errUtil == nil,
+		GPUTempC:      temp,
+		GPUPowerW:     power,
+		UnifiedMemory: unified,
+		RAMDerived:    ramDerived,
+	}
+	if errUtil == nil {
+		sample.GPUUtil = int(math.Round(util))
+	}
+	return sample, true
+}
+
+func (s *Service) parseNvidiaCSV(line string) bool {
+	usedGB, totGB := platform.GetMemoryGB()
+	sample, ok := ParseNvidiaCSVLine(line, usedGB, totGB, platform.GetCPUName(), runtime.GOARCH)
+	if !ok {
+		return false
+	}
 	s.mu.Lock()
 	s.hasNvidia = true
-	s.gpuName = strings.TrimSpace(parts[0])
+	s.gpuName = sample.GPUName
 	s.gpuBackend = "cuda"
-	s.vramUsed = int(math.Round(used))
-	s.vramTotal = int(math.Round(tot))
-	if err3 == nil {
-		s.gpuUtil = int(math.Round(util))
+	s.vramUsed = sample.VRAMUsedMiB
+	s.vramTotal = sample.VRAMTotalMiB
+	if sample.HasGPUUtil {
+		s.gpuUtil = sample.GPUUtil
 	}
-	s.gpuTemp = temp
-	s.gpuPower = power
-	s.unifiedMem = false
+	s.gpuTemp = sample.GPUTempC
+	s.gpuPower = sample.GPUPowerW
+	s.unifiedMem = sample.UnifiedMemory
+	s.nvidiaRAMDerived = sample.RAMDerived
 	s.mu.Unlock()
 	return true
 }
@@ -509,7 +623,26 @@ func (s *Service) PollOnce() {
 			s.fetchStaticMeta(port, listenPID)
 		}
 
-		if slotsBody, code := s.httpGet(fmt.Sprintf("http://127.0.0.1:%d/slots", port)); code == 200 && slotsBody != "" {
+		var slotsBody string
+		var slotsCode int
+		var metBody string
+		var metCode int
+		var wg sync.WaitGroup
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			slotsBody, slotsCode = s.httpGet(fmt.Sprintf("http://127.0.0.1:%d/slots", port))
+		}()
+		if !skipMetrics {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				metBody, metCode = s.httpGet(fmt.Sprintf("http://127.0.0.1:%d/metrics", port))
+			}()
+		}
+		wg.Wait()
+
+		if slotsCode == 200 && slotsBody != "" {
 			var slots []struct {
 				NCtx         int  `json:"n_ctx"`
 				IsProcessing bool `json:"is_processing"`
@@ -528,7 +661,6 @@ func (s *Service) PollOnce() {
 		}
 
 		if !skipMetrics {
-			metBody, metCode := s.httpGet(fmt.Sprintf("http://127.0.0.1:%d/metrics", port))
 			if metCode == 501 {
 				s.mu.Lock()
 				s.metrics501PID = listenPID
@@ -609,9 +741,15 @@ func (s *Service) PollOnce() {
 	}
 
 	baseSpecs := platform.BaseSystemSpecs()
+	var logSize, logModUnix int64
+	if logPath != "" {
+		if st, err := os.Stat(logPath); err == nil && !st.IsDir() {
+			logSize = st.Size()
+			logModUnix = st.ModTime().UnixMilli()
+		}
+	}
 
 	s.mu.Lock()
-	defer s.mu.Unlock()
 
 	if baseSpecs.UnifiedMemory && !s.hasNvidia {
 		s.gpuName = baseSpecs.GPUName
@@ -619,6 +757,9 @@ func (s *Service) PollOnce() {
 		s.vramUsed = baseSpecs.VRAMUsedMiB
 		s.vramTotal = baseSpecs.VRAMTotalMiB
 		s.unifiedMem = true
+	} else if s.hasNvidia && s.unifiedMem && s.nvidiaRAMDerived && baseSpecs.RAMTotalGB > 0 {
+		s.vramTotal = int(math.Round(baseSpecs.RAMTotalGB * 1024.0 * 0.85))
+		s.vramUsed = int(math.Round(baseSpecs.RAMUsedGB * 1024.0 * 0.85))
 	}
 
 	hasGPU := s.hasNvidia || s.vramTotal > 0 || s.unifiedMem
@@ -695,6 +836,15 @@ func (s *Service) PollOnce() {
 		}
 	}
 
+	siliconArch := baseSpecs.SiliconArch
+	if s.hasNvidia && (s.unifiedMem || platform.IsNvidiaSparkHardware(baseSpecs.CPUName, s.gpuName, baseSpecs.Arch)) {
+		if baseSpecs.Arch == "arm64" {
+			siliconArch = "NVIDIA Spark ARM64"
+		} else {
+			siliconArch = "NVIDIA Spark CUDA"
+		}
+	}
+
 	backend := s.gpuBackend
 	if backend == "" {
 		backend = baseSpecs.GPUBackend
@@ -711,13 +861,14 @@ func (s *Service) PollOnce() {
 	specs.GPUTempC = s.gpuTemp
 	specs.GPUPowerW = s.gpuPower
 	specs.UnifiedMemory = s.unifiedMem
+	specs.SiliconArch = siliconArch
 
 	warn := ""
 	if status == "loading" && listenPID > 0 && !isOwned && !ownedAlive {
 		warn = fmt.Sprintf("Port %d is held by external PID %d; waiting for health check.", port, listenPID)
 	}
 
-	s.latest = Snapshot{
+	snap := Snapshot{
 		Status:             status,
 		PID:                pidPtr,
 		Owned:              isOwned,
@@ -757,6 +908,9 @@ func (s *Service) PollOnce() {
 		CPUCores:           baseSpecs.CPUCores,
 		OS:                 baseSpecs.OS,
 		Arch:               baseSpecs.Arch,
+		SiliconArch:        siliconArch,
+		LogSize:            logSize,
+		LogModUnix:         logModUnix,
 		LoadProgress:       loadProgress,
 		LoadStage:          loadStage,
 		LoadMessage:        loadMessage,
@@ -771,6 +925,9 @@ func (s *Service) PollOnce() {
 		},
 		Specs: specs,
 	}
+	s.latest = snap
+	s.mu.Unlock()
+	s.broadcast(snap)
 }
 
 func (s *Service) GetSnapshot() Snapshot {

@@ -297,17 +297,22 @@ func CreateDesktopShortcut(_, _ string) (string, error) {
 
 func BaseSystemSpecs() SystemSpecs {
 	used, tot := GetMemoryGB()
+	silicon := "Intel x64"
+	if runtime.GOARCH == "arm64" {
+		silicon = "Apple Silicon"
+	}
 	sp := SystemSpecs{
-		OS:         runtime.GOOS,
-		Arch:       runtime.GOARCH,
-		CPUName:    GetCPUName(),
-		CPUCores:   runtime.NumCPU(),
-		CPUUtil:    GetCPUPercent(),
-		RAMUsedGB:  used,
-		RAMTotalGB: tot,
-		GPUBackend: "metal",
-		GPUTempC:   -1,
-		GPUPowerW:  -1,
+		OS:          runtime.GOOS,
+		Arch:        runtime.GOARCH,
+		CPUName:     GetCPUName(),
+		CPUCores:    runtime.NumCPU(),
+		CPUUtil:     GetCPUPercent(),
+		RAMUsedGB:   used,
+		RAMTotalGB:  tot,
+		GPUBackend:  "metal",
+		GPUTempC:    -1,
+		GPUPowerW:   -1,
+		SiliconArch: silicon,
 	}
 	if runtime.GOARCH == "arm64" && tot > 0 {
 		sp.HasGPU = true

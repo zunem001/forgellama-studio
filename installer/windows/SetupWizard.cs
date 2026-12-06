@@ -53,13 +53,26 @@ namespace ForgeLlamaSetup {
 
     static class InstallerCore {
         public const string AppName = "ForgeLlama Studio";
-        public const string Version = "1.2.1";
+        public const string Version = "1.3.0";
+#if ARM64_BUILD
+        public const string ArchLabel = "Windows ARM64";
+#else
+        public const string ArchLabel = "Windows x64";
+#endif
         public const string RegKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\ForgeLlamaStudio";
         public const string ProtoKey = @"Software\Classes\forgellama";
 
+        public static bool IsArm64Host() {
+            string a1 = Environment.GetEnvironmentVariable("PROCESSOR_ARCHITECTURE") ?? "";
+            string a2 = Environment.GetEnvironmentVariable("PROCESSOR_ARCHITEW6432") ?? "";
+            return a1.IndexOf("ARM64", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   a2.IndexOf("ARM64", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
         public static string DetectHardwareRuntimeSummary(string modelsDir) {
+            bool isArm = IsArm64Host();
             string gpuLabel = "";
-            string stackLabel = "llama.cpp CPU Multi-ISA (win-cpu-x64)";
+            string stackLabel = isArm ? "llama.cpp ARM64 Multi-ISA (win-cpu-arm64)" : "llama.cpp CPU Multi-ISA (win-cpu-x64)";
             try {
                 ProcessStartInfo psi = new ProcessStartInfo("nvidia-smi", "--query-gpu=name --format=csv,noheader");
                 psi.UseShellExecute = false;
@@ -71,22 +84,36 @@ namespace ForgeLlamaSetup {
                         p.WaitForExit(1800);
                         if (!string.IsNullOrEmpty(line)) {
                             gpuLabel = line.Trim();
-                            stackLabel = "llama.cpp + NVIDIA CUDA Runtime (cudart + cuBLAS)";
+                            stackLabel = isArm
+                                ? "llama.cpp + NVIDIA CUDA 13.5 ARM64 (RTX Spark / N1X)"
+                                : "llama.cpp + NVIDIA CUDA Runtime (cudart + cuBLAS)";
                         }
                     }
                 }
             } catch { }
 
+            if (string.IsNullOrEmpty(gpuLabel) && isArm) {
+                try {
+                    string cpu = (string)Registry.GetValue(@"HKEY_LOCAL_MACHINE\HARDWARE\DESCRIPTION\System\CentralProcessor\0", "ProcessorNameString", "") ?? "";
+                    if (cpu.IndexOf("Snapdragon", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                        cpu.IndexOf("Qualcomm", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                        cpu.IndexOf("Oryon", StringComparison.OrdinalIgnoreCase) >= 0) {
+                        gpuLabel = "Snapdragon Adreno ARM64";
+                        stackLabel = "llama.cpp Adreno OpenCL / Vulkan ARM64";
+                    }
+                } catch { }
+            }
+
             bool hasExistingServer = !string.IsNullOrEmpty(modelsDir) && File.Exists(Path.Combine(modelsDir, "llama-server.exe"));
             bool hasExistingCudart = !string.IsNullOrEmpty(modelsDir) && Directory.Exists(modelsDir) && Directory.GetFiles(modelsDir, "cublas64_*.dll").Length > 0;
 
-            if (hasExistingServer && (string.IsNullOrEmpty(gpuLabel) || hasExistingCudart)) {
+            if (hasExistingServer && (string.IsNullOrEmpty(gpuLabel) || hasExistingCudart || !stackLabel.Contains("CUDA"))) {
                 return "✓ Existing llama.cpp runtime detected in " + modelsDir + (string.IsNullOrEmpty(gpuLabel) ? "" : "  ·  " + gpuLabel);
             }
             if (!string.IsNullOrEmpty(gpuLabel)) {
                 return "Detected: " + gpuLabel + "  →  " + stackLabel;
             }
-            return "Compatible runtime: " + stackLabel + " (Vulkan/CUDA auto-selected on launch)";
+            return "Compatible runtime: " + stackLabel + " (auto-selected on launch)";
         }
 
         public static string DefaultInstallDir() {
@@ -178,6 +205,14 @@ namespace ForgeLlamaSetup {
                         long dataLen = br.ReadInt64();
                         string destPath = Path.Combine(installDir, Path.GetFileName(relName));
                         report(30 + (i * 40 / Math.Max(1, fileCount)), "Installing " + Path.GetFileName(relName) + "...");
+
+                        if (File.Exists(destPath)) {
+                            try {
+                                string bakPath = destPath + ".old";
+                                if (File.Exists(bakPath)) File.Delete(bakPath);
+                                File.Move(destPath, bakPath);
+                            } catch { }
+                        }
 
                         using (FileStream fs = new FileStream(destPath, FileMode.Create, FileAccess.Write, FileShare.None)) {
                             byte[] buf = new byte[65536];
@@ -325,7 +360,7 @@ namespace ForgeLlamaSetup {
             header.Controls.Add(lblTitle);
 
             Label lblSub = new Label();
-            lblSub.Text = "Native Local AI Workstation for llama.cpp  ·  v" + InstallerCore.Version;
+            lblSub.Text = "Native Local AI Workstation for llama.cpp  ·  " + InstallerCore.ArchLabel + "  ·  v" + InstallerCore.Version;
             lblSub.Font = new Font("Segoe UI", 9.2f);
             lblSub.ForeColor = Color.FromArgb(148, 163, 184);
             lblSub.Location = new Point(titleX, 48);

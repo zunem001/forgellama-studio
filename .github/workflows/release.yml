@@ -44,7 +44,38 @@ jobs:
           name: windows-dist
           path: |
             dist/ForgeLlama-Studio-Setup.exe
+            dist/ForgeLlama-Studio-Setup-arm64.exe
             dist/ForgeLlamaStudio-portable-windows-amd64.exe
+            dist/ForgeLlamaStudio-portable-windows-arm64.exe
+
+  test-windows-arm64:
+    needs: [test-and-build-windows]
+    runs-on: windows-11-arm
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.25.x"
+          cache: false
+      - name: Run Go unit tests natively on Windows 11 ARM64
+        run: go test -v ./...
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-dist
+          path: dist
+      - name: Verify native Windows ARM64 Setup Wizard & installed binary self-test
+        shell: pwsh
+        run: |
+          $testInstall = Join-Path $env:RUNNER_TEMP "ForgeLlamaArm64Install"
+          $testModels  = Join-Path $env:RUNNER_TEMP "ForgeLlamaArm64Models"
+          $sp = Start-Process -FilePath "./dist/ForgeLlama-Studio-Setup-arm64.exe" -ArgumentList "--silent --dir=`"$testInstall`" --models-dir=`"$testModels`" --no-shortcuts --no-launch" -Wait -PassThru
+          if ($sp.ExitCode -ne 0) { throw "ARM64 Setup wizard exited with code $($sp.ExitCode)" }
+          $exe = Join-Path $testInstall "ForgeLlamaStudio.exe"
+          if (-not (Test-Path $exe)) { throw "ARM64 ForgeLlamaStudio.exe missing after install" }
+          $outFile = Join-Path $env:RUNNER_TEMP "arm64_selftest.txt"
+          $p = Start-Process -FilePath $exe -ArgumentList "--self-test --data-dir=`"$env:RUNNER_TEMP\ForgeArm64Data`"" -RedirectStandardOutput $outFile -Wait -PassThru
+          if (Test-Path $outFile) { Get-Content $outFile }
+          if ($p.ExitCode -ne 0) { throw "Installed ARM64 ForgeLlamaStudio.exe --self-test failed with code $($p.ExitCode)" }
 
   test-and-build-macos:
     runs-on: macos-latest
@@ -61,12 +92,12 @@ jobs:
       - name: Package macOS Apple Silicon (arm64) .app & .dmg
         run: |
           chmod +x ./installer/macos/package-macos.sh
-          ./installer/macos/package-macos.sh arm64 1.2.1
+          ./installer/macos/package-macos.sh arm64 1.3.0
       - name: Verify real macOS binary self-test & Metal hardware profiling
         run: |
           "./dist/ForgeLlama Studio.app/Contents/MacOS/ForgeLlamaStudio" --self-test --data-dir="$RUNNER_TEMP/forge-macos-data"
       - name: Package macOS Intel (x64) .app & .dmg
-        run: ./installer/macos/package-macos.sh amd64 1.2.1
+        run: ./installer/macos/package-macos.sh amd64 1.3.0
       - uses: actions/upload-artifact@v4
         with:
           name: macos-dist
@@ -105,7 +136,7 @@ jobs:
             dist/ForgeLlama-Studio-Linux-arm64.tar.gz
 
   release:
-    needs: [test-and-build-windows, test-and-build-macos, test-and-build-linux]
+    needs: [test-and-build-windows, test-windows-arm64, test-and-build-macos, test-and-build-linux]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
@@ -124,12 +155,12 @@ jobs:
             gh release create "$TAG" release-artifacts/* \
               --repo "$GITHUB_REPOSITORY" \
               --title "ForgeLlama Studio ${TAG}" \
-              --notes "ForgeLlama Studio ${TAG}: Brand-new sculpted ForgeLlama emblem + redesigned left-sidebar Studio UI with 3-step System Readiness card, built-in multi-turn Chat & Speed Studio, plain-English telemetry & tuning profiles, automatic compatible llama.cpp + NVIDIA CUDA (cudart) Runtime Manager & Dependency Doctor, Hardware Advisor, direct Hugging Face downloads, and self-healing backend failover. Verified on Windows, Apple Silicon macOS, and Ubuntu Linux." \
+              --notes "ForgeLlama Studio ${TAG}: Native Windows ARM64 installers & portable builds + first-class NVIDIA RTX Spark (N1X), NVIDIA DGX Spark (GB10), and Qualcomm Snapdragon X/X2 Elite (Adreno OpenCL + Vulkan) support; push-driven SSE telemetry & zero-PowerShell GPU detection; 120fps rAF-coalesced chat streaming, rich Markdown, universal Ctrl+K Command Palette, and Unified/ARM tuning profile. Verified on Windows x64, Windows 11 ARM64, Apple Silicon macOS, and Ubuntu Linux." \
               --latest
           fi
 
   deploy-pages:
-    needs: [test-and-build-windows, test-and-build-macos, test-and-build-linux]
+    needs: [test-and-build-windows, test-windows-arm64, test-and-build-macos, test-and-build-linux]
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     environment:

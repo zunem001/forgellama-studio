@@ -1,6 +1,7 @@
 package main
 
 import (
+	"compress/gzip"
 	"context"
 	"embed"
 	"encoding/json"
@@ -29,7 +30,7 @@ import (
 	"github.com/zunem001/forgellama-studio/internal/telemetry"
 )
 
-const AppVersion = "1.2.1"
+const AppVersion = "1.3.0"
 
 //go:embed ui
 var embeddedUI embed.FS
@@ -98,43 +99,45 @@ func main() {
 		return
 	}
 
-	// Single-instance check: replace stale/hidden instances or open window directly from foreground caller
+	// Single-instance check (skipped when an explicit --port override is requested)
 	curDesktop := platform.CurrentDesktopName()
-	startupLog(logDir, "launch v%s pid=%d desktop=%q noBrowser=%v bgWake=%v dataDir=%q", AppVersion, os.Getpid(), curDesktop, *noBrowser, *bgWake, dataDir)
-	if inst := findExistingInstance(cfg.UIPort); inst.Port > 0 {
-		if shouldReplaceExistingInstance(inst, AppVersion, curDesktop, !*noBrowser) {
-			startupLog(logDir, "replacing existing instance port=%d pid=%d version=%q desktop=%q", inst.Port, inst.PID, inst.Version, inst.Desktop)
-			cli := &http.Client{Timeout: 800 * time.Millisecond}
-			_, _ = cli.Post(fmt.Sprintf("http://127.0.0.1:%d/api/exit", inst.Port), "application/json", nil)
-			deadline := time.Now().Add(2000 * time.Millisecond)
-			forceTried := false
-			for time.Now().Before(deadline) {
-				if platform.GetTCPPortPID(inst.Port) <= 0 {
-					break
-				}
-				if !forceTried && time.Until(deadline) < 1200*time.Millisecond && inst.PID > 0 {
-					forceTried = true
-					pname := strings.ToLower(platform.GetProcessName(inst.PID))
-					if strings.Contains(pname, "forgellama") {
-						startupLog(logDir, "stopping unresponsive ForgeLlama instance pid=%d name=%q", inst.PID, pname)
-						_ = platform.StopPID(inst.PID)
+	startupLog(logDir, "launch v%s pid=%d desktop=%q noBrowser=%v bgWake=%v portFlag=%d dataDir=%q", AppVersion, os.Getpid(), curDesktop, *noBrowser, *bgWake, *portFlag, dataDir)
+	if *portFlag == 0 {
+		if inst := findExistingInstance(cfg.UIPort); inst.Port > 0 {
+			if shouldReplaceExistingInstance(inst, AppVersion, curDesktop, !*noBrowser) {
+				startupLog(logDir, "replacing existing instance port=%d pid=%d version=%q desktop=%q", inst.Port, inst.PID, inst.Version, inst.Desktop)
+				cli := &http.Client{Timeout: 800 * time.Millisecond}
+				_, _ = cli.Post(fmt.Sprintf("http://127.0.0.1:%d/api/exit", inst.Port), "application/json", nil)
+				deadline := time.Now().Add(2000 * time.Millisecond)
+				forceTried := false
+				for time.Now().Before(deadline) {
+					if platform.GetTCPPortPID(inst.Port) <= 0 {
+						break
 					}
+					if !forceTried && time.Until(deadline) < 1200*time.Millisecond && inst.PID > 0 {
+						forceTried = true
+						pname := strings.ToLower(platform.GetProcessName(inst.PID))
+						if strings.Contains(pname, "forgellama") {
+							startupLog(logDir, "stopping unresponsive ForgeLlama instance pid=%d name=%q", inst.PID, pname)
+							_ = platform.StopPID(inst.PID)
+						}
+					}
+					time.Sleep(100 * time.Millisecond)
 				}
-				time.Sleep(100 * time.Millisecond)
+			} else {
+				if !*noBrowser {
+					urlStr := fmt.Sprintf("http://127.0.0.1:%d/", inst.Port)
+					err := platform.OpenAppWindow(urlStr, app.profileDir)
+					startupLog(logDir, "foreground handoff to existing port=%d version=%q desktop=%q openErr=%v", inst.Port, inst.Version, inst.Desktop, err)
+				}
+				fmt.Printf("ForgeLlama Studio already running on http://127.0.0.1:%d/\n", inst.Port)
+				return
 			}
-		} else {
-			if !*noBrowser {
-				urlStr := fmt.Sprintf("http://127.0.0.1:%d/", inst.Port)
-				err := platform.OpenAppWindow(urlStr, app.profileDir)
-				startupLog(logDir, "foreground handoff to existing port=%d version=%q desktop=%q openErr=%v", inst.Port, inst.Version, inst.Desktop, err)
-			}
-			fmt.Printf("ForgeLlama Studio already running on http://127.0.0.1:%d/\n", inst.Port)
-			return
 		}
-	}
 
-	if exe, err := os.Executable(); err == nil {
-		platform.EnsureWakeProtocol(exe)
+		if exe, err := os.Executable(); err == nil {
+			platform.EnsureWakeProtocol(exe)
+		}
 	}
 
 	_ = config.Save(dataDir, cfg)
@@ -173,7 +176,7 @@ func main() {
 	mux := http.NewServeMux()
 	app.registerRoutes(mux)
 
-	app.httpServer = &http.Server{Handler: localhostCORSMiddleware(mux)}
+	app.httpServer = &http.Server{Handler: localhostCORSMiddleware(gzipMiddleware(mux))}
 	go func() {
 		if err := app.httpServer.Serve(ln); err != nil && err != http.ErrServerClosed {
 			fmt.Fprintf(os.Stderr, "HTTP server error: %v\n", err)
@@ -354,77 +357,65 @@ func (a *App) registerRoutes(mux *http.ServeMux) {
 	})
 
 	mux.HandleFunc("/api/status", func(w http.ResponseWriter, r *http.Request) {
-		cfg := config.Load(a.dataDir)
-		snap := a.telemetry.GetSnapshot()
-		pendingRestart := false
-		if snap.PID != nil && *snap.PID > 0 && (snap.Status == "ready" || snap.Status == "generating" || snap.Status == "loading") {
-			runNorm := a.telemetry.GetRunningNormalizedFlags(*snap.PID)
-			cfgNorm := config.NormalizeFlags(cfg.Flags)
-			if runNorm != "" && cfgNorm != "" && runNorm != cfgNorm {
-				pendingRestart = true
+		writeJSON(w, 200, a.buildStatusPayload(a.telemetry.GetSnapshot()))
+	})
+
+	mux.HandleFunc("/api/events", func(w http.ResponseWriter, r *http.Request) {
+		flusher, ok := w.(http.Flusher)
+		if !ok {
+			http.Error(w, "streaming unsupported", 500)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Header().Set("Cache-Control", "no-cache")
+		w.Header().Set("Connection", "keep-alive")
+		w.Header().Set("X-Accel-Buffering", "no")
+
+		sendSnap := func(snap telemetry.Snapshot) bool {
+			data, err := json.Marshal(a.buildStatusPayload(snap))
+			if err != nil {
+				return true
+			}
+			if _, err := w.Write([]byte("data: ")); err != nil {
+				return false
+			}
+			if _, err := w.Write(data); err != nil {
+				return false
+			}
+			if _, err := w.Write([]byte("\n\n")); err != nil {
+				return false
+			}
+			flusher.Flush()
+			return true
+		}
+
+		if !sendSnap(a.telemetry.GetSnapshot()) {
+			return
+		}
+
+		ch, unsub := a.telemetry.Subscribe()
+		defer unsub()
+
+		keepAlive := time.NewTicker(15 * time.Second)
+		defer keepAlive.Stop()
+
+		for {
+			select {
+			case <-r.Context().Done():
+				return
+			case <-a.shutdownCh:
+				return
+			case snap, open := <-ch:
+				if !open || !sendSnap(snap) {
+					return
+				}
+			case <-keepAlive.C:
+				if _, err := w.Write([]byte(": keepalive\n\n")); err != nil {
+					return
+				}
+				flusher.Flush()
 			}
 		}
-		engStatus := a.engineInst.GetStatus(cfg, snap.Specs)
-		payload := map[string]any{
-			"version":            AppVersion,
-			"status":             snap.Status,
-			"pid":                snap.PID,
-			"owned":              snap.Owned,
-			"port":               cfg.ServerPort,
-			"portInUse":          snap.PortInUse,
-			"health":             snap.Health,
-			"model":              snap.Model,
-			"modelPath":          snap.ModelPath,
-			"quantization":       snap.Quantization,
-			"buildInfo":          snap.BuildInfo,
-			"context":            snap.Context,
-			"configuredContext":  snap.ConfiguredContext,
-			"totalSlots":         snap.TotalSlots,
-			"activeSlots":        snap.ActiveSlots,
-			"modalities":         snap.Modalities,
-			"uptimeSec":          snap.UptimeSec,
-			"tokensPerSec":       snap.TokensPerSec,
-			"promptTokensPerSec": snap.PromptTokensPerSec,
-			"totalTokens":        snap.TotalTokens,
-			"cachedTokens":       snap.CachedTokens,
-			"metricsEnabled":     snap.MetricsEnabled,
-			"vramUsedMiB":        snap.VRAMUsedMiB,
-			"vramTotalMiB":       snap.VRAMTotalMiB,
-			"gpuUtil":            snap.GPUUtil,
-			"gpuTempC":           snap.GPUTempC,
-			"gpuPowerW":          snap.GPUPowerW,
-			"gpuName":            snap.GPUName,
-			"gpuBackend":         snap.GPUBackend,
-			"gpuDriver":          snap.GPUDriver,
-			"cudaMaxVer":         snap.CUDAMaxVer,
-			"unifiedMemory":      snap.UnifiedMemory,
-			"ramUsedGB":          snap.RAMUsedGB,
-			"ramTotalGB":         snap.RAMTotalGB,
-			"serverRamGB":        snap.ServerRAMGB,
-			"cpuUtil":            snap.CPUUtil,
-			"cpuName":            snap.CPUName,
-			"cpuCores":           snap.CPUCores,
-			"os":                 snap.OS,
-			"arch":               snap.Arch,
-			"loadProgress":       snap.LoadProgress,
-			"loadStage":          snap.LoadStage,
-			"loadMessage":        snap.LoadMessage,
-			"pendingRestart":     pendingRestart,
-			"activePreset":       cfg.ActivePreset,
-			"endpoint":           fmt.Sprintf("http://127.0.0.1:%d/v1", cfg.ServerPort),
-			"chatUrl":            fmt.Sprintf("http://127.0.0.1:%d", cfg.ServerPort),
-			"warning":            snap.Warning,
-			"lastError":          snap.LastError,
-			"serverPath":         cfg.LlamaServer,
-			"modelDir":           cfg.ModelDir,
-			"serverExists":       fileExists(cfg.LlamaServer),
-			"modelDirExists":     dirExists(cfg.ModelDir),
-			"uiPort":             a.uiPort,
-			"downloads":          a.downloads.Summary(),
-			"engine":             engStatus,
-			"history":            snap.History,
-		}
-		writeJSON(w, 200, payload)
 	})
 
 	mux.HandleFunc("/api/log", func(w http.ResponseWriter, r *http.Request) {
@@ -1078,6 +1069,115 @@ func uniquePorts(in ...int) []int {
 		out = append(out, p)
 	}
 	return out
+}
+
+func (a *App) buildStatusPayload(snap telemetry.Snapshot) map[string]any {
+	cfg := config.Load(a.dataDir)
+	pendingRestart := false
+	if snap.PID != nil && *snap.PID > 0 && (snap.Status == "ready" || snap.Status == "generating" || snap.Status == "loading") {
+		runNorm := a.telemetry.GetRunningNormalizedFlags(*snap.PID)
+		cfgNorm := config.NormalizeFlags(cfg.Flags)
+		if runNorm != "" && cfgNorm != "" && runNorm != cfgNorm {
+			pendingRestart = true
+		}
+	}
+	engStatus := a.engineInst.GetStatus(cfg, snap.Specs)
+	return map[string]any{
+		"version":            AppVersion,
+		"status":             snap.Status,
+		"pid":                snap.PID,
+		"owned":              snap.Owned,
+		"port":               cfg.ServerPort,
+		"portInUse":          snap.PortInUse,
+		"health":             snap.Health,
+		"model":              snap.Model,
+		"modelPath":          snap.ModelPath,
+		"quantization":       snap.Quantization,
+		"buildInfo":          snap.BuildInfo,
+		"context":            snap.Context,
+		"configuredContext":  snap.ConfiguredContext,
+		"totalSlots":         snap.TotalSlots,
+		"activeSlots":        snap.ActiveSlots,
+		"modalities":         snap.Modalities,
+		"uptimeSec":          snap.UptimeSec,
+		"tokensPerSec":       snap.TokensPerSec,
+		"promptTokensPerSec": snap.PromptTokensPerSec,
+		"totalTokens":        snap.TotalTokens,
+		"cachedTokens":       snap.CachedTokens,
+		"metricsEnabled":     snap.MetricsEnabled,
+		"vramUsedMiB":        snap.VRAMUsedMiB,
+		"vramTotalMiB":       snap.VRAMTotalMiB,
+		"gpuUtil":            snap.GPUUtil,
+		"gpuTempC":           snap.GPUTempC,
+		"gpuPowerW":          snap.GPUPowerW,
+		"gpuName":            snap.GPUName,
+		"gpuBackend":         snap.GPUBackend,
+		"gpuDriver":          snap.GPUDriver,
+		"cudaMaxVer":         snap.CUDAMaxVer,
+		"unifiedMemory":      snap.UnifiedMemory,
+		"ramUsedGB":          snap.RAMUsedGB,
+		"ramTotalGB":         snap.RAMTotalGB,
+		"serverRamGB":        snap.ServerRAMGB,
+		"cpuUtil":            snap.CPUUtil,
+		"cpuName":            snap.CPUName,
+		"cpuCores":           snap.CPUCores,
+		"os":                 snap.OS,
+		"arch":               snap.Arch,
+		"siliconArch":        snap.SiliconArch,
+		"logSize":            snap.LogSize,
+		"logModUnix":         snap.LogModUnix,
+		"loadProgress":       snap.LoadProgress,
+		"loadStage":          snap.LoadStage,
+		"loadMessage":        snap.LoadMessage,
+		"pendingRestart":     pendingRestart,
+		"activePreset":       cfg.ActivePreset,
+		"endpoint":           fmt.Sprintf("http://127.0.0.1:%d/v1", cfg.ServerPort),
+		"chatUrl":            fmt.Sprintf("http://127.0.0.1:%d", cfg.ServerPort),
+		"warning":            snap.Warning,
+		"lastError":          snap.LastError,
+		"serverPath":         cfg.LlamaServer,
+		"modelDir":           cfg.ModelDir,
+		"serverExists":       fileExists(cfg.LlamaServer),
+		"modelDirExists":     dirExists(cfg.ModelDir),
+		"uiPort":             a.uiPort,
+		"downloads":          a.downloads.Summary(),
+		"engine":             engStatus,
+		"history":            snap.History,
+	}
+}
+
+type gzipResponseWriter struct {
+	io.Writer
+	http.ResponseWriter
+}
+
+func (g *gzipResponseWriter) Write(b []byte) (int, error) {
+	return g.Writer.Write(b)
+}
+
+func gzipMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p := r.URL.Path
+		if p == "/api/events" || !strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
+			next.ServeHTTP(w, r)
+			return
+		}
+		compressible := p == "/" || p == "/index.html" || p == "/app.js" || p == "/styles.css" ||
+			p == "/api/advisor" || p == "/api/models" || p == "/api/log" || strings.HasPrefix(p, "/api/hf/")
+		if !compressible {
+			next.ServeHTTP(w, r)
+			return
+		}
+		w.Header().Set("Content-Encoding", "gzip")
+		w.Header().Add("Vary", "Accept-Encoding")
+		gz, err := gzip.NewWriterLevel(w, gzip.BestSpeed)
+		if err != nil {
+			next.ServeHTTP(w, r)
+			return
+		}
+		defer gz.Close()
+		next.ServeHTTP(&gzipResponseWriter{Writer: gz, ResponseWriter: w}, r)
+	})
 }
 
 func localhostCORSMiddleware(next http.Handler) http.Handler {

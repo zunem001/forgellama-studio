@@ -129,7 +129,7 @@
     </nav>
 
     <section class="hero">
-      <div class="pill">v1.2.1 · Native Pure-Go Desktop Workstation · Windows, macOS &amp; Linux</div>
+      <div class="pill">v1.3.0 · Native Pure-Go AI Workstation · Windows x64/ARM64, macOS &amp; Linux</div>
       <h1>Run Any Local LLM at <span>Bare-Metal Speed.</span></h1>
       <p class="lead">
         Zero Electron bloat. Single native installer with custom install directory, automatic Hardware Advisor showing which models run effortlessly on your GPU/RAM, direct resumable Hugging Face downloads, and 1-click official <code>llama.cpp</code> setup.
@@ -149,14 +149,20 @@
 
     <section class="downloads" id="downloads">
       <div class="dl-card" id="cardWin">
-        <h3>Windows <span>x64</span></h3>
-        <p>Single-file GUI Setup Wizard — pick any install folder on any drive, configure your models folder, and get clean Start Menu &amp; Add/Remove Programs integration.</p>
+        <h3>Windows <span>x64 &amp; ARM64</span></h3>
+        <p>Single-file GUI Setup Wizard for <strong>Intel/AMD x64</strong> and native <strong>Windows on ARM</strong> (Qualcomm Snapdragon X/X2 Elite Adreno &amp; NVIDIA RTX Spark N1X CUDA).</p>
         <div class="dl-links">
           <a class="dl-link" href="https://github.com/zunem001/forgellama-studio/releases/latest/download/ForgeLlama-Studio-Setup.exe">
-            <span>Setup Installer</span><small>.exe</small>
+            <span>Windows x64 Installer</span><small>.exe</small>
+          </a>
+          <a class="dl-link" href="https://github.com/zunem001/forgellama-studio/releases/latest/download/ForgeLlama-Studio-Setup-arm64.exe">
+            <span>Windows ARM64 (Snapdragon / RTX Spark)</span><small>.exe</small>
           </a>
           <a class="dl-link" href="https://github.com/zunem001/forgellama-studio/releases/latest/download/ForgeLlamaStudio-portable-windows-amd64.exe">
-            <span>Portable Executable</span><small>.exe</small>
+            <span>Portable x64</span><small>.exe</small>
+          </a>
+          <a class="dl-link" href="https://github.com/zunem001/forgellama-studio/releases/latest/download/ForgeLlamaStudio-portable-windows-arm64.exe">
+            <span>Portable ARM64</span><small>.exe</small>
           </a>
         </div>
       </div>
@@ -176,13 +182,13 @@
 
       <div class="dl-card" id="cardLin">
         <h3>Linux <span>x64 &amp; ARM64</span></h3>
-        <p>Static zero-dependency binary with interactive <code>install.sh --prefix /any/path</code> installer, <code>.desktop</code> menu launcher, and CUDA/Vulkan auto-detection.</p>
+        <p>Static zero-dependency binary with interactive <code>install.sh --prefix /any/path</code> installer, CUDA/Vulkan auto-detection, and native <strong>NVIDIA DGX Spark (GB10)</strong> &amp; Snapdragon ARM64 support.</p>
         <div class="dl-links">
           <a class="dl-link" href="https://github.com/zunem001/forgellama-studio/releases/latest/download/ForgeLlama-Studio-Linux-x64.tar.gz">
             <span>Linux x64</span><small>.tar.gz</small>
           </a>
           <a class="dl-link" href="https://github.com/zunem001/forgellama-studio/releases/latest/download/ForgeLlama-Studio-Linux-arm64.tar.gz">
-            <span>Linux ARM64</span><small>.tar.gz</small>
+            <span>Linux ARM64 (DGX Spark / Snapdragon)</span><small>.tar.gz</small>
           </a>
         </div>
       </div>
@@ -226,6 +232,18 @@
         document.getElementById("cardLin").classList.add("featured");
       } else {
         document.getElementById("cardWin").classList.add("featured");
+        const setWinArm = () => {
+          cta.href = base + "ForgeLlama-Studio-Setup-arm64.exe";
+          cta.textContent = "Download for Windows ARM64 (.exe)";
+          note.textContent = "Detected Windows on ARM · Native build for Snapdragon X/X2 & NVIDIA RTX Spark.";
+        };
+        if (/ARM64|WoA/i.test(ua)) {
+          setWinArm();
+        } else if (navigator.userAgentData && navigator.userAgentData.getHighEntropyValues) {
+          navigator.userAgentData.getHighEntropyValues(["architecture"]).then((v) => {
+            if (v && /^arm/i.test(v.architecture || "")) setWinArm();
+          }).catch(() => {});
+        }
       }
     })();
   </script>

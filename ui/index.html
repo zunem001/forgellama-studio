@@ -22,6 +22,12 @@
         </div>
       </div>
 
+      <button class="cmd-trigger" id="btnCmdPalette" type="button" title="Open Quick Command Palette (Ctrl+K)">
+        <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+        <span>Quick Command…</span>
+        <kbd>Ctrl K</kbd>
+      </button>
+
       <!-- 3-Step System Readiness Card (Makes entire workflow understandable in 2 seconds) -->
       <div class="readiness-card" id="readinessCard">
         <div class="rc-title">
@@ -241,9 +247,9 @@
           </div>
         </article>
 
-        <article class="metric-card" title="Video memory used on your graphics card by the loaded AI model">
+        <article class="metric-card" title="Video or unified GPU memory used by the loaded AI model">
           <div class="mc-head">
-            <span class="mc-label">GPU Memory (VRAM)</span>
+            <span class="mc-label" id="lblVramTitle">GPU Memory (VRAM)</span>
             <span class="mc-tag mono" id="mVramPct">—%</span>
           </div>
           <div class="mc-body">
@@ -339,54 +345,57 @@
             <input id="chatSystemPrompt" type="text" placeholder="e.g. You are a concise, helpful engineering assistant." value="You are a clear, concise, and accurate local AI assistant.">
           </div>
 
-          <div class="chat-stream" id="chatStream">
-            <!-- Empty state / starter cards rendered cleanly when conversation is empty -->
-            <div class="chat-welcome" id="chatWelcome">
-              <div class="cw-top">
-                <img class="cw-logo" src="/assets/forgellama.png" alt="">
-                <div>
-                  <h3 id="cwTitle">Ready to chat privately on your GPU</h3>
-                  <p id="cwSub">100% offline inference — zero cloud fees, zero data leaving your PC. Pick a quick test below or type any message.</p>
+          <div class="chat-stream-wrap">
+            <div class="chat-stream" id="chatStream">
+              <!-- Empty state / starter cards rendered cleanly when conversation is empty -->
+              <div class="chat-welcome" id="chatWelcome">
+                <div class="cw-top">
+                  <img class="cw-logo" src="/assets/forgellama.png" alt="">
+                  <div>
+                    <h3 id="cwTitle">Ready to chat privately on your GPU</h3>
+                    <p id="cwSub">100% offline inference — zero cloud fees, zero data leaving your PC. Pick a quick test below or type any message.</p>
+                  </div>
+                </div>
+
+                <div class="cw-offline-cta hidden" id="cwOfflineCta">
+                  <div class="cw-off-text">
+                    <strong>Your AI Server is currently on standby.</strong>
+                    <span>Click Start AI Server to load your active model into GPU memory and begin chatting.</span>
+                  </div>
+                  <button class="btn btn-primary sm" id="btnWelcomeLaunch">Start AI Server Now</button>
+                </div>
+
+                <div class="starter-grid">
+                  <button type="button" class="starter-card" data-bench="speed">
+                    <span class="sc-badge">⚡ Speed Check</span>
+                    <strong>Explain Mixture-of-Experts</strong>
+                    <span>Tests streaming speed &amp; tokens/sec on a clean technical explanation</span>
+                  </button>
+                  <button type="button" class="starter-card" data-bench="reason">
+                    <span class="sc-badge">🧠 Reasoning</span>
+                    <strong>Multi-Step Math Puzzle</strong>
+                    <span>Verifies chain-of-thought reasoning accuracy and &lt;think&gt; trace display</span>
+                  </button>
+                  <button type="button" class="starter-card" data-bench="code">
+                    <span class="sc-badge">💻 Coding</span>
+                    <strong>Write a Ring Buffer</strong>
+                    <span>Tests code generation quality with syntax formatting and copy buttons</span>
+                  </button>
+                  <button type="button" class="starter-card" data-bench="creative">
+                    <span class="sc-badge">✨ Quick Summary</span>
+                    <strong>Plan a Focused Study Day</strong>
+                    <span>Everyday productivity prompt showing real-world reading &amp; writing flow</span>
+                  </button>
                 </div>
               </div>
 
-              <div class="cw-offline-cta hidden" id="cwOfflineCta">
-                <div class="cw-off-text">
-                  <strong>Your AI Server is currently on standby.</strong>
-                  <span>Click Start AI Server to load your active model into GPU memory and begin chatting.</span>
-                </div>
-                <button class="btn btn-primary sm" id="btnWelcomeLaunch">Start AI Server Now</button>
-              </div>
-
-              <div class="starter-grid">
-                <button type="button" class="starter-card" data-bench="speed">
-                  <span class="sc-badge">⚡ Speed Check</span>
-                  <strong>Explain Mixture-of-Experts</strong>
-                  <span>Tests streaming speed &amp; tokens/sec on a clean technical explanation</span>
-                </button>
-                <button type="button" class="starter-card" data-bench="reason">
-                  <span class="sc-badge">🧠 Reasoning</span>
-                  <strong>Multi-Step Math Puzzle</strong>
-                  <span>Verifies chain-of-thought reasoning accuracy and &lt;think&gt; trace display</span>
-                </button>
-                <button type="button" class="starter-card" data-bench="code">
-                  <span class="sc-badge">💻 Coding</span>
-                  <strong>Write a Ring Buffer</strong>
-                  <span>Tests code generation quality with syntax formatting and copy buttons</span>
-                </button>
-                <button type="button" class="starter-card" data-bench="creative">
-                  <span class="sc-badge">✨ Quick Summary</span>
-                  <strong>Plan a Focused Study Day</strong>
-                  <span>Everyday productivity prompt showing real-world reading &amp; writing flow</span>
-                </button>
-              </div>
+              <div class="chat-messages hidden" id="chatMessages"></div>
             </div>
-
-            <div class="chat-messages hidden" id="chatMessages"></div>
+            <button class="jump-bottom hidden" id="btnChatJump" type="button">↓ Jump to live stream</button>
           </div>
 
           <form class="chat-composer" id="benchForm">
-            <input id="benchPrompt" type="text" placeholder="Message your local AI model… (Enter to send)" autocomplete="off">
+            <textarea id="benchPrompt" rows="1" placeholder="Message your local AI model… (Enter to send, Shift+Enter for new line)" autocomplete="off"></textarea>
             <button type="submit" class="btn btn-primary sm" id="btnBenchSend">Send</button>
           </form>
         </div>
@@ -606,8 +615,9 @@
                 <div class="smart-profiles-bar">
                   <span class="sp-title">Quick Profiles:</span>
                   <button type="button" class="chip-btn accent" data-profile="speed" title="Offload all layers to GPU with Flash Attention">⚡ Max GPU Speed</button>
-                  <button type="button" class="chip-btn" data-profile="balanced" title="Balanced 16K context with Q8 KV cache">⚖ Balanced</button>
+                  <button type="button" class="chip-btn" data-profile="balanced" title="Balanced 32K context with Q8 KV cache">⚖ Balanced</button>
                   <button type="button" class="chip-btn" data-profile="context" title="64K long context with Q4 KV memory compression">📚 64K Long Context</button>
+                  <button type="button" class="chip-btn" data-profile="unified" title="Tuned for NVIDIA RTX/DGX Spark, Snapdragon X/X2 & Apple Silicon Unified Memory">🔋 Unified / ARM</button>
                   <button type="button" class="chip-btn" data-profile="safe" title="Compact 8K context & Q4 cache for tight VRAM">🛡 Low-VRAM Safe</button>
                 </div>
 
@@ -866,6 +876,7 @@
         </button>
       </div>
       <div class="shortcut-list">
+        <div class="sc-row"><span>Open Quick Command Palette</span><span><kbd>Ctrl</kbd> + <kbd>K</kbd></span></div>
         <div class="sc-row"><span>Start or stop AI server</span><kbd>L</kbd></div>
         <div class="sc-row"><span>Restart server</span><kbd>R</kbd></div>
         <div class="sc-row"><span>Open standalone Web Chat</span><kbd>O</kbd></div>
@@ -876,6 +887,23 @@
       </div>
       <div class="modal-foot">
         Exiting ForgeLlama Studio from the system tray keeps your loaded AI model running safely in the background.
+      </div>
+    </div>
+  </div>
+
+  <!-- Quick Command Palette (Ctrl+K) -->
+  <div class="modal-backdrop hidden" id="cmdModal">
+    <div class="cmd-card" role="dialog" aria-label="Quick Command Palette">
+      <div class="cmd-head">
+        <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+        <input id="cmdInput" type="text" placeholder="Type a command, model name, tuning profile, or view…" autocomplete="off" spellcheck="false">
+        <kbd>Esc</kbd>
+      </div>
+      <div class="cmd-list" id="cmdList"></div>
+      <div class="cmd-foot">
+        <span><kbd>↑</kbd><kbd>↓</kbd> Navigate</span>
+        <span><kbd>↵</kbd> Execute</span>
+        <span><kbd>Esc</kbd> Close</span>
       </div>
     </div>
   </div>

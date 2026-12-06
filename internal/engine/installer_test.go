@@ -17,6 +17,11 @@ func mockB13026Release() ghRelease {
 			{Name: "cudart-llama-bin-win-cuda-12.4-x64.zip", Size: 391433420, BrowserDownloadURL: "https://example.invalid/cudart-win-12.4.zip"},
 			{Name: "llama-b13026-bin-win-cuda-13.5-x64.zip", Size: 235000000, BrowserDownloadURL: "https://example.invalid/win-cuda-13.5.zip"},
 			{Name: "cudart-llama-bin-win-cuda-13.5-x64.zip", Size: 426000000, BrowserDownloadURL: "https://example.invalid/cudart-win-13.5.zip"},
+			{Name: "llama-b13026-bin-win-cuda-13.5-arm64.zip", Size: 228000000, BrowserDownloadURL: "https://example.invalid/win-cuda-13.5-arm64.zip"},
+			{Name: "cudart-llama-bin-win-cuda-13.5-arm64.zip", Size: 410000000, BrowserDownloadURL: "https://example.invalid/cudart-win-cuda-13.5-arm64.zip"},
+			{Name: "llama-b13026-bin-win-opencl-adreno-arm64.zip", Size: 29000000, BrowserDownloadURL: "https://example.invalid/win-opencl-adreno-arm64.zip"},
+			{Name: "llama-b13026-bin-win-vulkan-arm64.zip", Size: 34000000, BrowserDownloadURL: "https://example.invalid/win-vulkan-arm64.zip"},
+			{Name: "llama-b13026-bin-win-cpu-arm64.zip", Size: 22000000, BrowserDownloadURL: "https://example.invalid/win-cpu-arm64.zip"},
 			{Name: "llama-b13026-bin-win-vulkan-x64.zip", Size: 38692454, BrowserDownloadURL: "https://example.invalid/win-vulkan.zip"},
 			{Name: "llama-b13026-bin-win-rocm-10.0-x64.zip", Size: 314887372, BrowserDownloadURL: "https://example.invalid/win-rocm.zip"},
 			{Name: "llama-b13026-bin-win-cpu-x64.zip", Size: 25585254, BrowserDownloadURL: "https://example.invalid/win-cpu.zip"},
@@ -24,6 +29,11 @@ func mockB13026Release() ghRelease {
 			{Name: "llama-b13026-bin-macos-x64.tar.gz", Size: 12792627, BrowserDownloadURL: "https://example.invalid/macos-x64.tar.gz"},
 			{Name: "llama-b13026-bin-ubuntu-cuda-12.8-x64.tar.gz", Size: 229952716, BrowserDownloadURL: "https://example.invalid/ubuntu-cuda-12.8.tar.gz"},
 			{Name: "cudart-llama-b13026-bin-ubuntu-cuda-12.8-x64.tar.gz", Size: 594332876, BrowserDownloadURL: "https://example.invalid/cudart-ubuntu-12.8.tar.gz"},
+			{Name: "llama-b13026-bin-ubuntu-cuda-13.5-arm64.tar.gz", Size: 215000000, BrowserDownloadURL: "https://example.invalid/ubuntu-cuda-13.5-arm64.tar.gz"},
+			{Name: "cudart-llama-b13026-bin-ubuntu-cuda-13.5-arm64.tar.gz", Size: 560000000, BrowserDownloadURL: "https://example.invalid/cudart-ubuntu-cuda-13.5-arm64.tar.gz"},
+			{Name: "llama-b13026-bin-linux-arm64-snapdragon.tar.gz", Size: 27000000, BrowserDownloadURL: "https://example.invalid/linux-arm64-snapdragon.tar.gz"},
+			{Name: "llama-b13026-bin-ubuntu-vulkan-arm64.tar.gz", Size: 31000000, BrowserDownloadURL: "https://example.invalid/ubuntu-vulkan-arm64.tar.gz"},
+			{Name: "llama-b13026-bin-ubuntu-arm64.tar.gz", Size: 21000000, BrowserDownloadURL: "https://example.invalid/ubuntu-arm64.tar.gz"},
 			{Name: "llama-b13026-bin-ubuntu-vulkan-x64.tar.gz", Size: 36595302, BrowserDownloadURL: "https://example.invalid/ubuntu-vulkan.tar.gz"},
 			{Name: "llama-b13026-bin-ubuntu-x64.tar.gz", Size: 23802675, BrowserDownloadURL: "https://example.invalid/ubuntu-x64.tar.gz"},
 		},
@@ -135,5 +145,36 @@ func TestDependencyDoctorDetectsMissingAndHealthyCudart(t *testing.T) {
 	ok := InspectDirectory(bin, specs, fakeVer)
 	if ok.MissingCudart || !ok.Healthy || ok.InstalledBuild != "b13019" || ok.ActiveBackend != "cuda" {
 		t.Fatalf("expected healthy CUDA b13019 installation: %+v", ok)
+	}
+}
+
+func TestCatalogWindowsAndLinuxARM64SparkAndSnapdragon(t *testing.T) {
+	rel := mockB13026Release()
+
+	// 1) Windows ARM64 NVIDIA RTX Spark (N1X)
+	sparkWin := BuildVariantCatalog(rel, platform.SystemSpecs{
+		OS: "windows", Arch: "arm64", HasGPU: true, UnifiedMemory: true,
+		CPUName: "NVIDIA N1X ARM64", GPUName: "NVIDIA RTX Spark", GPUBackend: "cuda", CUDAMaxVer: "13.5",
+	})
+	if len(sparkWin) == 0 || sparkWin[0].ID != "win-cuda-13.5-arm64" || !sparkWin[0].Recommended || len(sparkWin[0].Assets) != 2 {
+		t.Fatalf("expected win-cuda-13.5-arm64 + cudart recommended on RTX Spark, got %+v", sparkWin)
+	}
+
+	// 2) Windows ARM64 Qualcomm Snapdragon X2 Elite
+	snapWin := BuildVariantCatalog(rel, platform.SystemSpecs{
+		OS: "windows", Arch: "arm64", HasGPU: true, UnifiedMemory: true,
+		CPUName: "Snapdragon X2 Elite Oryon", GPUName: "Qualcomm Adreno X2 GPU", GPUBackend: "opencl",
+	})
+	if len(snapWin) == 0 || snapWin[0].ID != "win-opencl-adreno-arm64" || !snapWin[0].Recommended || !snapWin[0].Compatible {
+		t.Fatalf("expected win-opencl-adreno-arm64 recommended on Snapdragon X2 Elite, got %+v", snapWin)
+	}
+
+	// 3) Linux ARM64 NVIDIA DGX Spark (GB10 Grace Blackwell)
+	dgxSpark := BuildVariantCatalog(rel, platform.SystemSpecs{
+		OS: "linux", Arch: "arm64", HasGPU: true, UnifiedMemory: true,
+		CPUName: "NVIDIA Grace 20-Core", GPUName: "NVIDIA GB10", GPUBackend: "cuda", CUDAMaxVer: "13.5",
+	})
+	if len(dgxSpark) == 0 || dgxSpark[0].ID != "ubuntu-cuda-13.5-arm64" || !dgxSpark[0].Recommended || len(dgxSpark[0].Assets) != 2 {
+		t.Fatalf("expected ubuntu-cuda-13.5-arm64 + cudart recommended on DGX Spark GB10, got %+v", dgxSpark)
 	}
 }

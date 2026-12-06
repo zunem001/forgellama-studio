@@ -26,6 +26,7 @@ type SystemSpecs struct {
 	GPUPowerW     float64 `json:"gpuPowerW"`
 	HasGPU        bool    `json:"hasGpu"`
 	UnifiedMemory bool    `json:"unifiedMemory"`
+	SiliconArch   string  `json:"siliconArch,omitempty"`
 }
 
 type DiskSpace struct {
@@ -86,6 +87,30 @@ func CleanCPUName(raw string) string {
 		return fmt.Sprintf("%s/%s CPU", runtime.GOOS, runtime.GOARCH)
 	}
 	return s
+}
+
+func IsSnapdragonHardware(cpuName, gpuName string) bool {
+	s := strings.ToLower(cpuName + " " + gpuName)
+	return strings.Contains(s, "snapdragon") ||
+		strings.Contains(s, "qualcomm") ||
+		strings.Contains(s, "adreno") ||
+		strings.Contains(s, "oryon")
+}
+
+func IsNvidiaSparkHardware(cpuName, gpuName, arch string) bool {
+	s := strings.ToLower(cpuName + " " + gpuName)
+	if strings.Contains(s, "rtx spark") ||
+		strings.Contains(s, "dgx spark") ||
+		strings.Contains(s, "gb10") ||
+		strings.Contains(s, "n1x") ||
+		strings.Contains(s, "nvidia n1") ||
+		strings.Contains(s, "grace") ||
+		strings.Contains(s, "blackwell superchip") ||
+		strings.Contains(s, "jetson thor") ||
+		strings.Contains(s, "orin") {
+		return true
+	}
+	return arch == "arm64" && strings.Contains(s, "nvidia") && strings.Contains(s, "spark")
 }
 
 func ShortModelDirDrive(dir string) string {

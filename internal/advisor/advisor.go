@@ -33,6 +33,7 @@ type CatalogEntry struct {
 type HardwareProfile struct {
 	OS              string  `json:"os"`
 	Arch            string  `json:"arch"`
+	SiliconArch     string  `json:"siliconArch,omitempty"`
 	CPUName         string  `json:"cpuName"`
 	CPUCores        int     `json:"cpuCores"`
 	GPUName         string  `json:"gpuName"`
@@ -155,11 +156,25 @@ var Catalog = []CatalogEntry{
 		Quants:  []QuantOption{{Quant: "Q6_K", SizeGB: 19.7, Match: "Q6_K"}, {Quant: "Q4_K_M", SizeGB: 14.3, Match: "Q4_K_M"}, {Quant: "IQ3_M", SizeGB: 11.2, Match: "IQ3_M"}},
 	},
 	{
+		ID: "qwen3-coder-30b-a3b", Name: "Qwen 3 Coder 30B-A3B MoE", Family: "Alibaba", RepoID: "unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF",
+		Category: "coding", Architecture: "MoE 30B · 3.3B Active", ActiveParamsB: 3.3, TotalParamsB: 30.5, IsMoE: true,
+		Summary: "Blazing-fast sparse MoE software engineering model ideal for agentic coding on RTX Spark, Snapdragon 32GB+, and hybrid workstations.",
+		Tags:    []string{"Agentic Code", "MoE 3B Active", "256K ctx"},
+		Quants:  []QuantOption{{Quant: "Q8_0", SizeGB: 32.5, Match: "Q8_0"}, {Quant: "UD-Q4_K_XL", SizeGB: 17.8, Match: "UD-Q4_K_XL"}, {Quant: "Q4_K_M", SizeGB: 18.6, Match: "Q4_K_M"}, {Quant: "IQ3_M", SizeGB: 14.1, Match: "IQ3_M"}},
+	},
+	{
 		ID: "llama-3-3-70b", Name: "Llama 3.3 70B Instruct", Family: "Meta", RepoID: "bartowski/Llama-3.3-70B-Instruct-GGUF",
 		Category: "reasoning", Architecture: "Dense 70B · Flagship", ActiveParamsB: 70.0, TotalParamsB: 70.0,
-		Summary: "Flagship 70B dense intelligence tailored for 64GB–128GB Apple Silicon Macs and multi-GPU / 48GB+ rigs.",
+		Summary: "Flagship 70B dense intelligence tailored for 64GB–128GB RTX/DGX Spark, Apple Silicon Macs, and multi-GPU / 48GB+ rigs.",
 		Tags:    []string{"Flagship 70B", "64GB+ Unified/VRAM"},
 		Quants:  []QuantOption{{Quant: "Q4_K_M", SizeGB: 42.5, Match: "Q4_K_M"}, {Quant: "IQ3_M", SizeGB: 32.8, Match: "IQ3_M"}},
+	},
+	{
+		ID: "gpt-oss-120b", Name: "GPT-OSS 120B MoE", Family: "OpenAI", RepoID: "unsloth/gpt-oss-120b-GGUF",
+		Category: "reasoning", Architecture: "MoE 120B · 5.1B Active", ActiveParamsB: 5.1, TotalParamsB: 120.0, IsMoE: true,
+		Summary: "Massive 120B sparse reasoning flagship activating only 5.1B parameters per token — built for 64–128GB NVIDIA DGX/RTX Spark and Mac Studio.",
+		Tags:    []string{"120B MoE", "Spark 128GB", "Frontier"},
+		Quants:  []QuantOption{{Quant: "UD-Q4_K_XL", SizeGB: 63.4, Match: "UD-Q4_K_XL"}, {Quant: "Q4_K_M", SizeGB: 65.0, Match: "Q4_K_M"}, {Quant: "UD-IQ3_XXS", SizeGB: 52.8, Match: "IQ3"}},
 	},
 }
 
@@ -192,6 +207,7 @@ func Evaluate(specs platform.SystemSpecs, diskFreeGB float64, installedFileNames
 	profile := HardwareProfile{
 		OS:              specs.OS,
 		Arch:            specs.Arch,
+		SiliconArch:     specs.SiliconArch,
 		CPUName:         specs.CPUName,
 		CPUCores:        specs.CPUCores,
 		GPUName:         specs.GPUName,
@@ -226,9 +242,25 @@ func Evaluate(specs platform.SystemSpecs, diskFreeGB float64, installedFileNames
 
 func classifyTier(specs platform.SystemSpecs, vramGB, ramGB, fastBudget, hybridBudget float64) (string, string) {
 	if specs.UnifiedMemory {
+		if specs.GPUBackend == "cuda" || platform.IsNvidiaSparkHardware(specs.CPUName, specs.GPUName, specs.Arch) {
+			if ramGB >= 96 {
+				return fmt.Sprintf("NVIDIA Spark AI Workstation (%.0f GB Unified)", ramGB),
+					fmt.Sprintf("Blackwell CUDA Unified Memory handles up to %.0f GB models directly on Tensor Cores — runs 35B MoE, 70B dense, and 120B flagship models effortlessly.", fastBudget)
+			}
+			return fmt.Sprintf("NVIDIA RTX Spark (%.0f GB Unified CUDA)", ramGB),
+				fmt.Sprintf("Blackwell ARM64 CUDA Unified Memory runs 7B–35B MoE and 70B quantized models smoothly inside your %.0f GB GPU budget.", fastBudget)
+		}
+		if specs.GPUBackend == "opencl" || platform.IsSnapdragonHardware(specs.CPUName, specs.GPUName) {
+			if ramGB >= 48 {
+				return fmt.Sprintf("Snapdragon ARM Workstation (%.0f GB Unified)", ramGB),
+					fmt.Sprintf("Qualcomm Oryon ARM64 + Adreno Unified Memory runs 7B–35B sparse MoE models efficiently inside %.0f GB shared GPU budget.", fastBudget)
+			}
+			return fmt.Sprintf("Snapdragon ARM AI PC (%.0f GB Unified)", ramGB),
+				fmt.Sprintf("Qualcomm Oryon ARM64 + Adreno OpenCL runs 1.7B–14B dense and 26B–35B MoE models smoothly with ultra-low battery draw.", )
+		}
 		if vramGB >= 40 {
 			return fmt.Sprintf("Apple Silicon Studio (%.0f GB Unified)", ramGB),
-				fmt.Sprintf("Metal Unified Memory handles up to %.0f GB models entirely on GPU — runs 27B–70B models smoothly.", fastBudget)
+				fmt.Sprintf("Metal Unified Memory handles up to %.0f GB models entirely on GPU — runs 27B–70B+ models smoothly.", fastBudget)
 		}
 		if vramGB >= 16 {
 			return fmt.Sprintf("Apple Silicon Pro (%.0f GB Unified)", ramGB),
@@ -274,7 +306,14 @@ func scoreModel(c CatalogEntry, specs platform.SystemSpecs, vramGB, ramGB, fastB
 				status = "effortless"
 				statusLabel = "Effortless · 100% GPU"
 				if specs.UnifiedMemory {
-					statusLabel = "Effortless · Metal GPU"
+					switch {
+					case specs.GPUBackend == "cuda" || platform.IsNvidiaSparkHardware(specs.CPUName, specs.GPUName, specs.Arch):
+						statusLabel = "Effortless · Spark CUDA"
+					case specs.GPUBackend == "opencl" || platform.IsSnapdragonHardware(specs.CPUName, specs.GPUName):
+						statusLabel = "Effortless · Adreno GPU"
+					default:
+						statusLabel = "Effortless · Metal GPU"
+					}
 				}
 				score = 100 - int(math.Abs(q.SizeGB-fastBudget*0.65))
 				if c.Category == "fast" || c.Category == "coding" {
@@ -381,7 +420,19 @@ func estimateSpeed(c CatalogEntry, specs platform.SystemSpecs, status string) st
 	if status == "effortless" && specs.HasGPU {
 		// Rough effective memory bandwidth heuristic
 		bw := 240.0 // mid-range CUDA/Metal GB/s
-		if specs.GPUBackend == "cuda" && specs.VRAMTotalMiB >= 20000 {
+		if specs.UnifiedMemory && specs.GPUBackend == "cuda" {
+			// NVIDIA RTX Spark / DGX Spark coherent LPDDR5X Blackwell Tensor Cores
+			bw = 320.0
+			if specs.RAMTotalGB >= 96 {
+				bw = 440.0
+			}
+		} else if specs.UnifiedMemory && (specs.GPUBackend == "opencl" || platform.IsSnapdragonHardware(specs.CPUName, specs.GPUName)) {
+			// Qualcomm Snapdragon X / X2 Elite LPDDR5X Unified Memory
+			bw = 155.0
+			if specs.RAMTotalGB >= 48 {
+				bw = 210.0
+			}
+		} else if specs.GPUBackend == "cuda" && specs.VRAMTotalMiB >= 20000 {
 			bw = 800.0
 		} else if specs.UnifiedMemory && specs.RAMTotalGB >= 48 {
 			bw = 420.0

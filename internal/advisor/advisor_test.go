@@ -54,6 +54,22 @@ func TestEvaluateAcrossHardwareProfiles(t *testing.T) {
 			},
 			diskFree: 800, minSmooth: 11,
 		},
+		{
+			name: "128GB NVIDIA DGX/RTX Spark ARM64",
+			specs: platform.SystemSpecs{
+				OS: "windows", Arch: "arm64", SiliconArch: "NVIDIA Spark ARM64", CPUName: "NVIDIA N1X ARM64", CPUCores: 20,
+				RAMTotalGB: 128.0, GPUName: "NVIDIA RTX Spark", GPUBackend: "cuda", HasGPU: true, UnifiedMemory: true, VRAMTotalMiB: 111411,
+			},
+			diskFree: 1000, minSmooth: 13,
+		},
+		{
+			name: "32GB Qualcomm Snapdragon X2 Elite ARM64",
+			specs: platform.SystemSpecs{
+				OS: "windows", Arch: "arm64", SiliconArch: "Snapdragon ARM64", CPUName: "Snapdragon X2 Elite Oryon", CPUCores: 18,
+				RAMTotalGB: 32.0, GPUName: "Qualcomm Adreno X2 GPU", GPUBackend: "opencl", HasGPU: true, UnifiedMemory: true, VRAMTotalMiB: 21299,
+			},
+			diskFree: 500, minSmooth: 9,
+		},
 	}
 
 	for _, tc := range profiles {

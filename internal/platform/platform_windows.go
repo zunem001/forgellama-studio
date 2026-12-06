@@ -344,8 +344,104 @@ func GetProcessName(pid int) string {
 	return strings.TrimSuffix(base, filepath.Ext(base))
 }
 
+func readHKLMRegBytes(subKey, valueName string) (data []byte, valType uint32, ok bool) {
+	const hkeyLocalMachine = 0x80000002
+	const keyQueryValue = 0x0001
+	skPtr, err := syscall.UTF16PtrFromString(subKey)
+	if err != nil {
+		return nil, 0, false
+	}
+	var hKey uintptr
+	r, _, _ := procRegOpenKeyExW.Call(hkeyLocalMachine, uintptr(unsafe.Pointer(skPtr)), 0, keyQueryValue, uintptr(unsafe.Pointer(&hKey)))
+	if r != 0 {
+		return nil, 0, false
+	}
+	defer procRegCloseKey.Call(hKey)
+	valPtr, err := syscall.UTF16PtrFromString(valueName)
+	if err != nil {
+		return nil, 0, false
+	}
+	var buf [512]byte
+	var sz uint32 = uint32(len(buf))
+	r2, _, _ := procRegQueryValueExW.Call(hKey, uintptr(unsafe.Pointer(valPtr)), 0, uintptr(unsafe.Pointer(&valType)), uintptr(unsafe.Pointer(&buf[0])), uintptr(unsafe.Pointer(&sz)))
+	if r2 != 0 || sz == 0 {
+		return nil, 0, false
+	}
+	out := make([]byte, sz)
+	copy(out, buf[:sz])
+	return out, valType, true
+}
+
+func decodeUTF16Bytes(b []byte) string {
+	if len(b) < 2 {
+		return ""
+	}
+	u16 := make([]uint16, len(b)/2)
+	for i := 0; i < len(u16); i++ {
+		u16[i] = uint16(b[i*2]) | (uint16(b[i*2+1]) << 8)
+	}
+	return strings.TrimSpace(syscall.UTF16ToString(u16))
+}
+
+func readHKLMVideoController() (bestName string, bestVRAMMiB int) {
+	const classBase = `SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}`
+	bestScore := -1
+	for i := 0; i < 8; i++ {
+		sub := fmt.Sprintf(`%s\%04d`, classBase, i)
+		descBytes, _, ok := readHKLMRegBytes(sub, "DriverDesc")
+		if !ok {
+			descBytes, _, ok = readHKLMRegBytes(sub, "HardwareInformation.AdapterString")
+		}
+		if !ok {
+			continue
+		}
+		name := decodeUTF16Bytes(descBytes)
+		if name == "" {
+			continue
+		}
+		low := strings.ToLower(name)
+		if strings.Contains(low, "parsec") || strings.Contains(low, "microsoft basic") || strings.Contains(low, "virtual") || strings.Contains(low, "remote") {
+			continue
+		}
+
+		vramMiB := 0
+		if qb, _, ok := readHKLMRegBytes(sub, "HardwareInformation.qwMemorySize"); ok && len(qb) >= 8 {
+			var qw uint64
+			for k := 0; k < 8; k++ {
+				qw |= uint64(qb[k]) << (uint(k) * 8)
+			}
+			vramMiB = int(qw / 1048576)
+		} else if mb, _, ok := readHKLMRegBytes(sub, "HardwareInformation.MemorySize"); ok && len(mb) >= 4 {
+			dw := uint32(mb[0]) | (uint32(mb[1]) << 8) | (uint32(mb[2]) << 16) | (uint32(mb[3]) << 24)
+			vramMiB = int(dw / 1048576)
+		}
+
+		score := vramMiB
+		if strings.Contains(low, "nvidia") {
+			score += 200000
+		} else if strings.Contains(low, "adreno") || strings.Contains(low, "qualcomm") || strings.Contains(low, "snapdragon") {
+			score += 120000
+		} else if strings.Contains(low, "radeon") || strings.Contains(low, "amd") || strings.Contains(low, "arc") {
+			score += 100000
+		} else if strings.Contains(low, "intel") {
+			score += 50000
+		}
+		if score > bestScore {
+			bestScore = score
+			bestName = name
+			bestVRAMMiB = vramMiB
+		}
+	}
+	return bestName, bestVRAMMiB
+}
+
 func DetectFallbackGPU() (name string, vramMiB int, backend string) {
 	cachedGPUOnce.Do(func() {
+		if rn, rv := readHKLMVideoController(); rn != "" {
+			fallbackGPU = rn
+			fallbackVRAM = rv
+			return
+		}
 		cmd := exec.Command("powershell.exe", "-NoProfile", "-WindowStyle", "Hidden", "-Command",
 			`Get-CimInstance Win32_VideoController | Where-Object { $_.Name -notmatch 'Parsec|Microsoft Basic|Virtual' } | Sort-Object AdapterRAM -Descending | Select-Object -First 1 | ForEach-Object { "$($_.Name)|$([math]::Round($_.AdapterRAM/1MB))" }`)
 		cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
@@ -366,7 +462,18 @@ func DetectFallbackGPU() (name string, vramMiB int, backend string) {
 	if strings.Contains(low, "nvidia") {
 		return fallbackGPU, fallbackVRAM, "cuda"
 	}
-	if strings.Contains(low, "amd") || strings.Contains(low, "radeon") || strings.Contains(low, "intel") {
+	if strings.Contains(low, "adreno") || strings.Contains(low, "qualcomm") || strings.Contains(low, "snapdragon") {
+		vram := fallbackVRAM
+		if runtime.GOARCH == "arm64" {
+			if vram < 2048 {
+				_, totGB := GetMemoryGB()
+				vram = int(math.Round(totGB * 1024 * 0.65))
+			}
+			return fallbackGPU, vram, "opencl"
+		}
+		return fallbackGPU, vram, "vulkan"
+	}
+	if strings.Contains(low, "amd") || strings.Contains(low, "radeon") || strings.Contains(low, "intel") || strings.Contains(low, "arc") {
 		return fallbackGPU, fallbackVRAM, "vulkan"
 	}
 	return fallbackGPU, fallbackVRAM, "cpu"
@@ -845,16 +952,41 @@ Write-Output $lnk
 
 func BaseSystemSpecs() SystemSpecs {
 	used, tot := GetMemoryGB()
-	return SystemSpecs{
-		OS:         runtime.GOOS,
-		Arch:       runtime.GOARCH,
-		CPUName:    GetCPUName(),
-		CPUCores:   runtime.NumCPU(),
-		CPUUtil:    GetCPUPercent(),
-		RAMUsedGB:  used,
-		RAMTotalGB: tot,
-		GPUBackend: "cpu",
-		GPUTempC:   -1,
-		GPUPowerW:  -1,
+	cpu := GetCPUName()
+	silicon := "x86_64"
+	if runtime.GOARCH == "arm64" {
+		silicon = "Windows ARM64"
 	}
+	sp := SystemSpecs{
+		OS:          runtime.GOOS,
+		Arch:        runtime.GOARCH,
+		CPUName:     cpu,
+		CPUCores:    runtime.NumCPU(),
+		CPUUtil:     GetCPUPercent(),
+		RAMUsedGB:   used,
+		RAMTotalGB:  tot,
+		GPUBackend:  "cpu",
+		GPUTempC:    -1,
+		GPUPowerW:   -1,
+		SiliconArch: silicon,
+	}
+	if runtime.GOARCH == "arm64" {
+		gName, _, _ := DetectFallbackGPU()
+		if IsNvidiaSparkHardware(cpu, gName, runtime.GOARCH) {
+			sp.SiliconArch = "NVIDIA Spark ARM64"
+		} else if IsSnapdragonHardware(cpu, gName) && tot > 0 {
+			sp.SiliconArch = "Snapdragon ARM64"
+			sp.HasGPU = true
+			sp.UnifiedMemory = true
+			sp.GPUBackend = "opencl"
+			if gName != "" {
+				sp.GPUName = gName
+			} else {
+				sp.GPUName = "Qualcomm Adreno GPU (Unified)"
+			}
+			sp.VRAMTotalMiB = int(math.Round(tot * 1024 * 0.65))
+			sp.VRAMUsedMiB = int(math.Round(used * 1024 * 0.65))
+		}
+	}
+	return sp
 }
