@@ -19,6 +19,7 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: "1.25.x"
+          cache: false
       - name: Generate icons & PE resources
         run: go run ./cmd/genassets
       - name: Run Go unit tests
@@ -52,6 +53,7 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: "1.25.x"
+          cache: false
       - name: Generate icon assets
         run: go run ./cmd/genassets
       - name: Run Go unit tests on real macOS (Apple Silicon)
@@ -79,6 +81,7 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: "1.25.x"
+          cache: false
       - name: Generate icon assets
         run: go run ./cmd/genassets
       - name: Run Go unit tests on real Linux
@@ -115,10 +118,11 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG="${GITHUB_REF_NAME}"
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" release-artifacts/* --clobber
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-artifacts/* --repo "$GITHUB_REPOSITORY" --clobber
           else
             gh release create "$TAG" release-artifacts/* \
+              --repo "$GITHUB_REPOSITORY" \
               --title "ForgeLlama Studio ${TAG}" \
               --notes "Native cross-platform releases for Windows (GUI Setup Wizard + Portable), macOS (Apple Silicon & Intel .dmg), and Linux (x64 & ARM64 .tar.gz with custom-prefix installer). Automated tests verified on Windows, macOS, and Ubuntu Linux." \
               --latest
