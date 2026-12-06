@@ -21,18 +21,24 @@ var (
 )
 
 type LocalModel struct {
-	ID             string   `json:"id"`
-	Name           string   `json:"name"`
-	Kind           string   `json:"kind"` // model, mmproj, partial
-	Quantization   string   `json:"quantization"`
-	ShardCount     int      `json:"shardCount"`
-	ExpectedShards int      `json:"expectedShards"`
-	Complete       bool     `json:"complete"`
-	Files          []string `json:"files"`
-	TotalBytes     int64    `json:"totalBytes"`
-	SizeGB         float64  `json:"sizeGB"`
-	LastModified   string   `json:"lastModified"`
-	InUse          bool     `json:"inUse"`
+	ID                 string   `json:"id"`
+	Name               string   `json:"name"`
+	Kind               string   `json:"kind"` // model, mmproj, partial
+	Quantization       string   `json:"quantization"`
+	Architecture       string   `json:"architecture,omitempty"`
+	MaxContext         int      `json:"maxContext,omitempty"`
+	BlockCount         int      `json:"blockCount,omitempty"`
+	ExpertCount        int      `json:"expertCount,omitempty"`
+	ExpertUsedCount    int      `json:"expertUsedCount,omitempty"`
+	KVBytesPerTokenF16 int      `json:"kvBytesPerTokenF16,omitempty"`
+	ShardCount         int      `json:"shardCount"`
+	ExpectedShards     int      `json:"expectedShards"`
+	Complete           bool     `json:"complete"`
+	Files              []string `json:"files"`
+	TotalBytes         int64    `json:"totalBytes"`
+	SizeGB             float64  `json:"sizeGB"`
+	LastModified       string   `json:"lastModified"`
+	InUse              bool     `json:"inUse"`
 }
 
 type Inventory struct {
@@ -44,17 +50,22 @@ type Inventory struct {
 }
 
 type Preset struct {
-	ID          string  `json:"id"`
-	Name        string  `json:"name"`
-	Subtitle    string  `json:"subtitle"`
-	Badge       string  `json:"badge"`
-	Context     int     `json:"context"`
-	SizeGB      float64 `json:"sizeGB"`
-	Vision      bool    `json:"vision"`
-	Flags       string  `json:"flags"`
-	Available   bool    `json:"available"`
-	Discovered  bool    `json:"discovered"`
-	PrimaryFile string  `json:"primaryFile"`
+	ID                 string  `json:"id"`
+	Name               string  `json:"name"`
+	Subtitle           string  `json:"subtitle"`
+	Badge              string  `json:"badge"`
+	Context            int     `json:"context"`
+	MaxContext         int     `json:"maxContext,omitempty"`
+	BlockCount         int     `json:"blockCount,omitempty"`
+	ExpertCount        int     `json:"expertCount,omitempty"`
+	ExpertUsedCount    int     `json:"expertUsedCount,omitempty"`
+	KVBytesPerTokenF16 int     `json:"kvBytesPerTokenF16,omitempty"`
+	SizeGB             float64 `json:"sizeGB"`
+	Vision             bool    `json:"vision"`
+	Flags              string  `json:"flags"`
+	Available          bool    `json:"available"`
+	Discovered         bool    `json:"discovered"`
+	PrimaryFile        string  `json:"primaryFile"`
 }
 
 func ExtractQuantBadge(name string) string {
@@ -133,19 +144,26 @@ func ScanInventory(modelDir string, runningCmd, runningModelPath string, isActiv
 				inUse = true
 			}
 		}
+		gMeta := InspectGGUFHeader(filepath.Join(modelDir, fnames[0]))
 		inv.Models = append(inv.Models, LocalModel{
-			ID:             fnames[0],
-			Name:           base,
-			Kind:           "model",
-			Quantization:   ExtractQuantBadge(base),
-			ShardCount:     len(fnames),
-			ExpectedShards: g.expected,
-			Complete:       len(fnames) >= g.expected,
-			Files:          fnames,
-			TotalBytes:     tot,
-			SizeGB:         round2(float64(tot) / 1073741824.0),
-			LastModified:   latest,
-			InUse:          inUse,
+			ID:                 fnames[0],
+			Name:               base,
+			Kind:               "model",
+			Quantization:       ExtractQuantBadge(base),
+			Architecture:       gMeta.Architecture,
+			MaxContext:         gMeta.MaxContext,
+			BlockCount:         gMeta.BlockCount,
+			ExpertCount:        gMeta.ExpertCount,
+			ExpertUsedCount:    gMeta.ExpertUsedCount,
+			KVBytesPerTokenF16: gMeta.KVBytesPerTokenF16,
+			ShardCount:         len(fnames),
+			ExpectedShards:     g.expected,
+			Complete:           len(fnames) >= g.expected,
+			Files:              fnames,
+			TotalBytes:         tot,
+			SizeGB:             round2(float64(tot) / 1073741824.0),
+			LastModified:       latest,
+			InUse:              inUse,
 		})
 	}
 
@@ -163,19 +181,29 @@ func ScanInventory(modelDir string, runningCmd, runningModelPath string, isActiv
 		if isMM {
 			kind = "mmproj"
 		}
+		var gMeta GGUFMeta
+		if kind == "model" {
+			gMeta = InspectGGUFHeader(filepath.Join(modelDir, fn))
+		}
 		inv.Models = append(inv.Models, LocalModel{
-			ID:             fn,
-			Name:           strings.TrimSuffix(fn, filepath.Ext(fn)),
-			Kind:           kind,
-			Quantization:   ExtractQuantBadge(fn),
-			ShardCount:     1,
-			ExpectedShards: 1,
-			Complete:       true,
-			Files:          []string{fn},
-			TotalBytes:     sz,
-			SizeGB:         round2(float64(sz) / 1073741824.0),
-			LastModified:   mod,
-			InUse:          fileMatchesRunning(fn, runningCmd, runningModelPath),
+			ID:                 fn,
+			Name:               strings.TrimSuffix(fn, filepath.Ext(fn)),
+			Kind:               kind,
+			Quantization:       ExtractQuantBadge(fn),
+			Architecture:       gMeta.Architecture,
+			MaxContext:         gMeta.MaxContext,
+			BlockCount:         gMeta.BlockCount,
+			ExpertCount:        gMeta.ExpertCount,
+			ExpertUsedCount:    gMeta.ExpertUsedCount,
+			KVBytesPerTokenF16: gMeta.KVBytesPerTokenF16,
+			ShardCount:         1,
+			ExpectedShards:     1,
+			Complete:           true,
+			Files:              []string{fn},
+			TotalBytes:         sz,
+			SizeGB:             round2(float64(sz) / 1073741824.0),
+			LastModified:       mod,
+			InUse:              fileMatchesRunning(fn, runningCmd, runningModelPath),
 		})
 	}
 
@@ -286,28 +314,41 @@ func BuildPresets(cfg config.Config) []Preset {
 
 	var list []Preset
 	if qwenExists {
+		qMeta := InspectGGUFHeader(filepath.Join(dir, qwenFile))
+		qMaxCtx := qMeta.MaxContext
+		if qMaxCtx <= 0 {
+			qMaxCtx = 1048576
+		}
 		q64 := config.SetPortInFlags(config.DefaultQwen4_64K, port)
 		q32 := strings.Replace(q64, "-c 64000", "-c 32000", 1)
+		q1M := strings.Replace(q64, "-c 64000", fmt.Sprintf("-c %d", qMaxCtx), 1)
 		qTxt := strings.Replace(q64, " --mmproj mmproj-F16.gguf", "", 1)
 		totMM := qwenGB
 		if mmExists {
 			totMM = round2(qwenGB + mmGB)
 		}
+		maxLbl := FormatContextShort(qMaxCtx)
 		list = append(list,
-			Preset{ID: "qwen4-64k", Name: "Qwen4 35B · 64K", Subtitle: "Multimodal MoE hybrid · Vision + Video", Badge: "Q4_K_XL", Context: 64000, SizeGB: totMM, Vision: mmExists, Flags: q64, Available: qwenExists && mmExists, PrimaryFile: qwenFile},
-			Preset{ID: "qwen4-32k", Name: "Qwen4 35B · 32K Fast", Subtitle: "Lower KV pressure · Multimodal", Badge: "Q4_K_XL", Context: 32000, SizeGB: totMM, Vision: mmExists, Flags: q32, Available: qwenExists && mmExists, PrimaryFile: qwenFile},
-			Preset{ID: "qwen4-text", Name: "Qwen4 35B · Text Max", Subtitle: "No mmproj · +860 MB extra VRAM headroom", Badge: "Q4_K_XL", Context: 64000, SizeGB: qwenGB, Vision: false, Flags: qTxt, Available: qwenExists, PrimaryFile: qwenFile},
+			Preset{ID: "qwen4-64k", Name: "Qwen4 35B-A3B · Balanced", Subtitle: fmt.Sprintf("Multimodal MoE · Native %s max context", maxLbl), Badge: "Q4_K_XL", Context: 64000, MaxContext: qMaxCtx, BlockCount: qMeta.BlockCount, ExpertCount: qMeta.ExpertCount, ExpertUsedCount: qMeta.ExpertUsedCount, KVBytesPerTokenF16: qMeta.KVBytesPerTokenF16, SizeGB: totMM, Vision: mmExists, Flags: q64, Available: qwenExists && mmExists, PrimaryFile: qwenFile},
+			Preset{ID: "qwen4-1m", Name: fmt.Sprintf("Qwen4 35B-A3B · %s Max", maxLbl), Subtitle: fmt.Sprintf("Full %s native context · Q4 KV compressed", maxLbl), Badge: "Q4_K_XL", Context: qMaxCtx, MaxContext: qMaxCtx, BlockCount: qMeta.BlockCount, ExpertCount: qMeta.ExpertCount, ExpertUsedCount: qMeta.ExpertUsedCount, KVBytesPerTokenF16: qMeta.KVBytesPerTokenF16, SizeGB: totMM, Vision: mmExists, Flags: q1M, Available: qwenExists && mmExists, PrimaryFile: qwenFile},
+			Preset{ID: "qwen4-32k", Name: "Qwen4 35B-A3B · Fast (32K)", Subtitle: "Lower KV pressure · Multimodal", Badge: "Q4_K_XL", Context: 32000, MaxContext: qMaxCtx, BlockCount: qMeta.BlockCount, ExpertCount: qMeta.ExpertCount, ExpertUsedCount: qMeta.ExpertUsedCount, KVBytesPerTokenF16: qMeta.KVBytesPerTokenF16, SizeGB: totMM, Vision: mmExists, Flags: q32, Available: qwenExists && mmExists, PrimaryFile: qwenFile},
+			Preset{ID: "qwen4-text", Name: "Qwen4 35B-A3B · Text Only", Subtitle: "No mmproj · +860 MB extra VRAM headroom", Badge: "Q4_K_XL", Context: 64000, MaxContext: qMaxCtx, BlockCount: qMeta.BlockCount, ExpertCount: qMeta.ExpertCount, ExpertUsedCount: qMeta.ExpertUsedCount, KVBytesPerTokenF16: qMeta.KVBytesPerTokenF16, SizeGB: qwenGB, Vision: false, Flags: qTxt, Available: qwenExists, PrimaryFile: qwenFile},
 		)
 	}
 	if gemExists {
+		gMeta := InspectGGUFHeader(filepath.Join(dir, gemFile))
+		gMaxCtx := gMeta.MaxContext
+		if gMaxCtx <= 0 {
+			gMaxCtx = 131072
+		}
 		gFlags := config.SetPortInFlags(config.DefaultGemma, port)
 		gmm := findMatchingMmproj(dir, "gemma")
 		if gmm != "" {
 			gFlags += ` --mmproj "` + gmm + `"`
 		}
 		list = append(list, Preset{
-			ID: "gemma-e4b", Name: "Gemma 4 E4B · 16K", Subtitle: "100% GPU resident · Ultra-fast local",
-			Badge: "Q6_K_P", Context: 16384, SizeGB: gemGB, Vision: gmm != "", Flags: gFlags, Available: true, PrimaryFile: gemFile,
+			ID: "gemma-e4b", Name: "Gemma 4 E4B", Subtitle: fmt.Sprintf("100%% GPU resident · Native %s max context", FormatContextShort(gMaxCtx)),
+			Badge: "Q6_K_P", Context: 16384, MaxContext: gMaxCtx, BlockCount: gMeta.BlockCount, KVBytesPerTokenF16: gMeta.KVBytesPerTokenF16, SizeGB: gemGB, Vision: gmm != "", Flags: gFlags, Available: true, PrimaryFile: gemFile,
 		})
 	}
 
@@ -343,6 +384,7 @@ func BuildPresets(cfg config.Config) []Preset {
 			if len(alias) > 28 {
 				alias = strings.Trim(alias[:28], "-")
 			}
+			dMeta := InspectGGUFHeader(filepath.Join(dir, fn))
 			mm := findMatchingMmproj(dir, base)
 			mmArg := ""
 			sub := "Local GGUF · Auto-fit GPU + RAM"
@@ -350,19 +392,27 @@ func BuildPresets(cfg config.Config) []Preset {
 				mmArg = ` --mmproj "` + mm + `"`
 				sub = "Local GGUF · Multimodal auto-fit"
 			}
+			if dMeta.MaxContext > 0 {
+				sub += fmt.Sprintf(" · Max %s ctx", FormatContextShort(dMeta.MaxContext))
+			}
 			flags := fmt.Sprintf(`-m "%s"%s --port %d --host 127.0.0.1 --alias %s --jinja --parallel 1 -ngl 99 -fa on -c 16384 --temp 0.8 --metrics`, fn, mmArg, port, alias)
 			list = append(list, Preset{
-				ID:          "model-" + slug,
-				Name:        base,
-				Subtitle:    sub,
-				Badge:       ExtractQuantBadge(base),
-				Context:     16384,
-				SizeGB:      modelDiskSizeGB(dir, fn),
-				Vision:      mm != "",
-				Flags:       flags,
-				Available:   true,
-				Discovered:  true,
-				PrimaryFile: fn,
+				ID:                 "model-" + slug,
+				Name:               base,
+				Subtitle:           sub,
+				Badge:              ExtractQuantBadge(base),
+				Context:            16384,
+				MaxContext:         dMeta.MaxContext,
+				BlockCount:         dMeta.BlockCount,
+				ExpertCount:        dMeta.ExpertCount,
+				ExpertUsedCount:    dMeta.ExpertUsedCount,
+				KVBytesPerTokenF16: dMeta.KVBytesPerTokenF16,
+				SizeGB:             modelDiskSizeGB(dir, fn),
+				Vision:             mm != "",
+				Flags:              flags,
+				Available:          true,
+				Discovered:         true,
+				PrimaryFile:        fn,
 			})
 		}
 	}

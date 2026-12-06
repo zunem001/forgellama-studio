@@ -305,9 +305,11 @@ func InspectRepo(repoID, modelDir, token string, specs platform.SystemSpecs) Rep
 			totalBytes += f.Size
 			lp := filepath.Join(modelDir, f.FileName)
 			info, err := os.Stat(lp)
-			if err != nil {
+			if err != nil || info.IsDir() {
 				allInstalled = false
-			} else if f.Size > 0 && abs64(info.Size()-f.Size) > 64 {
+			} else if _, pErr := os.Stat(lp + ".part"); pErr == nil {
+				allInstalled = false
+			} else if f.Size > 0 && abs64(info.Size()-f.Size) > 1048576 {
 				allInstalled = false
 			}
 		}
@@ -321,7 +323,14 @@ func InspectRepo(repoID, modelDir, token string, specs platform.SystemSpecs) Rep
 		if specs.HasGPU && vramGB > 0 && (sizeGB+1.1) <= vramGB {
 			fit = "gpu"
 			if specs.UnifiedMemory {
-				fitLabel = "Metal GPU"
+				switch {
+				case specs.GPUBackend == "cuda" || platform.IsNvidiaSparkHardware(specs.CPUName, specs.GPUName, specs.Arch):
+					fitLabel = "Spark CUDA"
+				case specs.GPUBackend == "opencl" || platform.IsSnapdragonHardware(specs.CPUName, specs.GPUName):
+					fitLabel = "Adreno GPU"
+				default:
+					fitLabel = "Metal GPU"
+				}
 			} else {
 				fitLabel = "Full GPU"
 			}

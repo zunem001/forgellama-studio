@@ -37,13 +37,29 @@ type ArchiveAsset struct {
 type VariantOption struct {
 	ID          string         `json:"id"`
 	Label       string         `json:"label"`
-	Backend     string         `json:"backend"` // cuda, vulkan, rocm, metal, sycl, openvino, cpu
+	Backend     string         `json:"backend"` // cuda, vulkan, rocm, metal, sycl, openvino, opencl, cpu
 	Description string         `json:"description"`
 	Recommended bool           `json:"recommended"`
 	Compatible  bool           `json:"compatible"`
+	Installed   bool           `json:"installed"`
+	UpToDate    bool           `json:"upToDate"`
 	CompatNote  string         `json:"compatNote"`
 	TotalSizeMB float64        `json:"totalSizeMB"`
 	Assets      []ArchiveAsset `json:"assets"`
+}
+
+type EngineManifest struct {
+	Variant     string `json:"variant"`
+	ReleaseTag  string `json:"releaseTag"`
+	InstalledAt string `json:"installedAt"`
+}
+
+type KnownBinary struct {
+	Label   string `json:"label"`
+	Path    string `json:"path"`
+	Build   string `json:"build,omitempty"`
+	Variant string `json:"variant,omitempty"`
+	Active  bool   `json:"active"`
 }
 
 type ComponentCheck struct {
@@ -60,6 +76,7 @@ type DoctorReport struct {
 	BinaryDir         string           `json:"binaryDir"`
 	InstalledBuild    string           `json:"installedBuild,omitempty"`
 	InstalledBuildNum int              `json:"installedBuildNum,omitempty"`
+	InstalledVariant  string           `json:"installedVariant,omitempty"`
 	CompilerInfo      string           `json:"compilerInfo,omitempty"`
 	ActiveBackend     string           `json:"activeBackend,omitempty"`
 	MissingCudart     bool             `json:"missingCudart"`
@@ -71,6 +88,7 @@ type Status struct {
 	Installed         bool            `json:"installed"`
 	Path              string          `json:"path"`
 	Variant           string          `json:"variant"`
+	InstalledVariant  string          `json:"installedVariant,omitempty"`
 	Installing        bool            `json:"installing"`
 	ProgressPct       float64         `json:"progressPct"`
 	Stage             string          `json:"stage,omitempty"`
@@ -91,6 +109,7 @@ type Status struct {
 	CUDAMaxVer        string          `json:"cudaMaxVer,omitempty"`
 	Doctor            DoctorReport    `json:"doctor"`
 	Variants          []VariantOption `json:"variants,omitempty"`
+	KnownBinaries     []KnownBinary   `json:"knownBinaries,omitempty"`
 }
 
 type InstallOptions struct {
@@ -150,6 +169,13 @@ type Installer struct {
 
 	docMu    sync.Mutex
 	docCache *doctorCacheEntry
+	dataDir  string
+}
+
+func (in *Installer) SetDataDir(dir string) {
+	in.mu.Lock()
+	in.dataDir = dir
+	in.mu.Unlock()
 }
 
 var (
@@ -843,7 +869,120 @@ func InspectDirectory(binPath string, specs platform.SystemSpecs, probeVersion f
 
 	rep.Components = checks
 	rep.Healthy = rep.Installed && !rep.MissingCudart
+	rep.InstalledVariant = detectInstalledVariant(rep.BinaryDir, rep.ActiveBackend, cudartFiles, specs)
 	return rep
+}
+
+func readEngineManifest(dir string) *EngineManifest {
+	if dir == "" {
+		return nil
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "engine-manifest.json"))
+	if err != nil {
+		return nil
+	}
+	var m EngineManifest
+	if json.Unmarshal(raw, &m) == nil && strings.TrimSpace(m.Variant) != "" {
+		return &m
+	}
+	return nil
+}
+
+func writeEngineManifest(dir, variant, releaseTag string) {
+	if dir == "" || strings.TrimSpace(variant) == "" {
+		return
+	}
+	m := EngineManifest{
+		Variant:     strings.ToLower(strings.TrimSpace(variant)),
+		ReleaseTag:  strings.TrimSpace(releaseTag),
+		InstalledAt: time.Now().Format(time.RFC3339),
+	}
+	if b, err := json.MarshalIndent(m, "", "  "); err == nil {
+		_ = os.WriteFile(filepath.Join(dir, "engine-manifest.json"), b, 0644)
+	}
+}
+
+func detectInstalledVariant(dir, activeBackend string, cudartFiles []string, specs platform.SystemSpecs) string {
+	if m := readEngineManifest(dir); m != nil {
+		return strings.ToLower(strings.TrimSpace(m.Variant))
+	}
+	osName := specs.OS
+	if osName == "" {
+		osName = runtime.GOOS
+	}
+	arch := specs.Arch
+	if arch == "" {
+		arch = runtime.GOARCH
+	}
+	archSuffix := "x64"
+	if arch == "arm64" {
+		archSuffix = "arm64"
+	}
+
+	if osName == "darwin" {
+		return "macos-" + archSuffix
+	}
+	prefix := "ubuntu-"
+	if osName == "windows" {
+		prefix = "win-"
+	}
+
+	switch activeBackend {
+	case "cuda":
+		has13, has12 := false, false
+		for _, f := range cudartFiles {
+			low := strings.ToLower(f)
+			if strings.Contains(low, "_13") || strings.Contains(low, ".so.13") {
+				has13 = true
+			}
+			if strings.Contains(low, "_12") || strings.Contains(low, ".so.12") {
+				has12 = true
+			}
+		}
+		if has13 {
+			return prefix + "cuda-13.5-" + archSuffix
+		}
+		if has12 {
+			if osName == "windows" {
+				return "win-cuda-12.4-" + archSuffix
+			}
+			return "ubuntu-cuda-12.8-" + archSuffix
+		}
+		return prefix + "cuda-" + archSuffix
+	case "opencl":
+		if osName == "windows" {
+			return "win-opencl-adreno-arm64"
+		}
+		return "linux-arm64-snapdragon"
+	case "vulkan":
+		return prefix + "vulkan-" + archSuffix
+	case "rocm":
+		return prefix + "rocm-10.0-" + archSuffix
+	default:
+		if osName == "windows" {
+			return "win-cpu-" + archSuffix
+		}
+		return "ubuntu-" + archSuffix
+	}
+}
+
+func variantMatchesInstalled(vid, installedVar string) bool {
+	if vid == "" || installedVar == "" {
+		return false
+	}
+	v := strings.ToLower(strings.TrimSpace(vid))
+	iv := strings.ToLower(strings.TrimSpace(installedVar))
+	if v == iv {
+		return true
+	}
+	// Match same cuda major family (e.g. win-cuda-13.x-x64 vs win-cuda-13.5-x64)
+	if strings.Contains(v, "-cuda-13.") && strings.Contains(iv, "-cuda-13.") {
+		return true
+	}
+	if strings.Contains(v, "-cuda-12.") && strings.Contains(iv, "-cuda-12.") {
+		return true
+	}
+	return false
 }
 
 func isSharedLib(low string) bool {
@@ -974,33 +1113,108 @@ func (in *Installer) buildStatus(cfg config.Config, specs platform.SystemSpecs, 
 		updateAvail = true
 	}
 
+	if doc.Installed && doc.InstalledVariant != "" && len(variants) > 0 {
+		for i := range variants {
+			if variantMatchesInstalled(variants[i].ID, doc.InstalledVariant) {
+				variants[i].Installed = true
+				variants[i].UpToDate = !updateAvail && doc.Healthy
+			}
+		}
+		sort.SliceStable(variants, func(i, j int) bool {
+			if variants[i].Installed != variants[j].Installed {
+				return variants[i].Installed
+			}
+			if variants[i].Recommended != variants[j].Recommended {
+				return variants[i].Recommended
+			}
+			if variants[i].Compatible != variants[j].Compatible {
+				return variants[i].Compatible
+			}
+			return variantPriority(variants[i].Backend) < variantPriority(variants[j].Backend)
+		})
+	}
+
+	var known []KnownBinary
+	if fetchRemote {
+		known = in.discoverKnownBinaries(cfg, specs)
+	}
+
 	in.mu.RLock()
 	st := Status{
-		Installed:       doc.Installed,
-		Path:            cfg.LlamaServer,
-		Variant:         recVariant,
-		Installing:      in.installing,
-		ProgressPct:     in.progressPct,
-		Stage:           in.stage,
-		Error:           in.errMsg,
-		ReleaseTag:      in.releaseTag,
-		SpeedMBps:       in.speedMBps,
-		DownloadedMB:    in.downloadedMB,
-		TotalMB:         in.totalMB,
-		CurrentAsset:    in.currentAsset,
-		AssetIndex:      in.assetIndex,
-		AssetCount:      in.assetCount,
-		LatestTag:       latestTag,
-		LatestBuildNum:  latestNum,
-		UpdateAvailable: updateAvail,
-		GPUName:         specs.GPUName,
-		GPUDriver:       specs.GPUDriver,
-		CUDAMaxVer:      specs.CUDAMaxVer,
-		Doctor:          doc,
-		Variants:        variants,
+		Installed:        doc.Installed,
+		Path:             cfg.LlamaServer,
+		Variant:          recVariant,
+		InstalledVariant: doc.InstalledVariant,
+		Installing:       in.installing,
+		ProgressPct:      in.progressPct,
+		Stage:            in.stage,
+		Error:            in.errMsg,
+		ReleaseTag:       in.releaseTag,
+		SpeedMBps:        in.speedMBps,
+		DownloadedMB:     in.downloadedMB,
+		TotalMB:          in.totalMB,
+		CurrentAsset:     in.currentAsset,
+		AssetIndex:       in.assetIndex,
+		AssetCount:       in.assetCount,
+		LatestTag:        latestTag,
+		LatestBuildNum:   latestNum,
+		UpdateAvailable:  updateAvail,
+		GPUName:          specs.GPUName,
+		GPUDriver:        specs.GPUDriver,
+		CUDAMaxVer:       specs.CUDAMaxVer,
+		Doctor:           doc,
+		Variants:         variants,
+		KnownBinaries:    known,
 	}
 	in.mu.RUnlock()
 	return st
+}
+
+func (in *Installer) discoverKnownBinaries(cfg config.Config, specs platform.SystemSpecs) []KnownBinary {
+	in.mu.RLock()
+	dataDir := in.dataDir
+	in.mu.RUnlock()
+
+	binName := config.EngineBinaryName()
+	type cand struct {
+		label string
+		path  string
+	}
+	var cands []cand
+	if dataDir != "" {
+		cands = append(cands, cand{label: "Managed Studio Engine", path: filepath.Join(dataDir, "engine", binName)})
+	}
+	if cfg.ModelDir != "" {
+		cands = append(cands, cand{label: "Models Folder Engine", path: filepath.Join(cfg.ModelDir, binName)})
+	}
+	if cfg.LlamaServer != "" {
+		cands = append(cands, cand{label: "Configured Engine", path: cfg.LlamaServer})
+	}
+
+	activeClean := strings.ToLower(filepath.Clean(cfg.LlamaServer))
+	seen := map[string]bool{}
+	var out []KnownBinary
+	for _, c := range cands {
+		clean := filepath.Clean(c.path)
+		key := strings.ToLower(clean)
+		if seen[key] {
+			continue
+		}
+		st, err := os.Stat(clean)
+		if err != nil || st.IsDir() {
+			continue
+		}
+		seen[key] = true
+		d := InspectDirectory(clean, specs, in.probeBinaryVersion)
+		out = append(out, KnownBinary{
+			Label:   c.label,
+			Path:    clean,
+			Build:   d.InstalledBuild,
+			Variant: d.InstalledVariant,
+			Active:  key == activeClean,
+		})
+	}
+	return out
 }
 
 func (in *Installer) StartInstall(opts InstallOptions, specs platform.SystemSpecs, onComplete func(binPath string)) error {
@@ -1028,10 +1242,14 @@ func (in *Installer) StartInstall(opts InstallOptions, specs platform.SystemSpec
 		variant = RecommendedVariant(specs)
 	}
 	targetDir := strings.TrimSpace(opts.TargetDir)
+	isManagedDir := false
 	if targetDir == "" {
 		targetDir = filepath.Join(opts.DataDir, "engine")
+		isManagedDir = true
+	} else if opts.DataDir != "" && strings.EqualFold(filepath.Clean(targetDir), filepath.Clean(filepath.Join(opts.DataDir, "engine"))) {
+		isManagedDir = true
 	}
-	go in.runInstall(ctx, targetDir, variant, opts.CudartOnly, specs, onComplete)
+	go in.runInstall(ctx, targetDir, isManagedDir, variant, opts.CudartOnly, specs, onComplete)
 	return nil
 }
 
@@ -1069,7 +1287,7 @@ func (in *Installer) fail(err error) {
 	in.mu.Unlock()
 }
 
-func (in *Installer) runInstall(ctx context.Context, targetDir, variant string, cudartOnly bool, specs platform.SystemSpecs, onComplete func(binPath string)) {
+func (in *Installer) runInstall(ctx context.Context, targetDir string, isManagedDir bool, variant string, cudartOnly bool, specs platform.SystemSpecs, onComplete func(binPath string)) {
 	rel, err := fetchLatestFullRelease()
 	if err != nil {
 		in.fail(err)
@@ -1196,10 +1414,14 @@ func (in *Installer) runInstall(ctx context.Context, targetDir, variant string, 
 			return
 		}
 		in.setProgress(98, "Activating verified runtime in "+targetDir+"…")
+		if isManagedDir {
+			cleanManagedEngineDir(targetDir)
+		}
 		if err := copyStageIntoTarget(stageDir, targetDir); err != nil {
 			in.fail(fmt.Errorf("could not finalize install (if llama-server is currently running from %s, stop it first): %w", targetDir, err))
 			return
 		}
+		writeEngineManifest(targetDir, chosen.ID, rel.TagName)
 		finalBin = filepath.Join(targetDir, binName)
 		if runtime.GOOS != "windows" {
 			_ = os.Chmod(finalBin, 0755)
@@ -1209,6 +1431,9 @@ func (in *Installer) runInstall(ctx context.Context, targetDir, variant string, 
 		if _, err := os.Stat(finalBin); err == nil {
 			in.setProgress(96, "Verifying repaired CUDA runtime…")
 			_, _ = verifyBinaryLoads(finalBin)
+		}
+		if m := readEngineManifest(targetDir); m == nil {
+			writeEngineManifest(targetDir, chosen.ID, rel.TagName)
 		}
 	}
 
@@ -1251,6 +1476,23 @@ func verifyBinaryLoads(binPath string) (string, error) {
 	}
 	out, err := cmd.CombinedOutput()
 	return string(out), err
+}
+
+func cleanManagedEngineDir(dir string) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		low := strings.ToLower(e.Name())
+		if strings.HasSuffix(low, ".gguf") || strings.HasSuffix(low, ".part") {
+			continue // extra safety guard: never delete model weights
+		}
+		_ = os.Remove(filepath.Join(dir, e.Name()))
+	}
 }
 
 func copyStageIntoTarget(stageDir, targetDir string) error {

@@ -92,12 +92,12 @@ jobs:
       - name: Package macOS Apple Silicon (arm64) .app & .dmg
         run: |
           chmod +x ./installer/macos/package-macos.sh
-          ./installer/macos/package-macos.sh arm64 1.3.0
+          ./installer/macos/package-macos.sh arm64 1.4.0
       - name: Verify real macOS binary self-test & Metal hardware profiling
         run: |
           "./dist/ForgeLlama Studio.app/Contents/MacOS/ForgeLlamaStudio" --self-test --data-dir="$RUNNER_TEMP/forge-macos-data"
       - name: Package macOS Intel (x64) .app & .dmg
-        run: ./installer/macos/package-macos.sh amd64 1.3.0
+        run: ./installer/macos/package-macos.sh amd64 1.4.0
       - uses: actions/upload-artifact@v4
         with:
           name: macos-dist
@@ -155,7 +155,7 @@ jobs:
             gh release create "$TAG" release-artifacts/* \
               --repo "$GITHUB_REPOSITORY" \
               --title "ForgeLlama Studio ${TAG}" \
-              --notes "ForgeLlama Studio ${TAG}: Native Windows ARM64 installers & portable builds + first-class NVIDIA RTX Spark (N1X), NVIDIA DGX Spark (GB10), and Qualcomm Snapdragon X/X2 Elite (Adreno OpenCL + Vulkan) support; push-driven SSE telemetry & zero-PowerShell GPU detection; 120fps rAF-coalesced chat streaming, rich Markdown, universal Ctrl+K Command Palette, and Unified/ARM tuning profile. Verified on Windows x64, Windows 11 ARM64, Apple Silicon macOS, and Ubuntu Linux." \
+              --notes "ForgeLlama Studio ${TAG}: Clear Installed-Pack state & manifest tracking (green Installed & Up to Date badges, collapsible optional backend packs, multi-binary switcher, automatic clean upgrades removing leftover CUDA 12 DLLs, and zero stale-path overwrite on save); Pure-Go GGUF header metadata inspector surfacing native model max context (up to 1M tokens for Qwen4-35B-A3B) with dynamic context chips, live KV-cache memory estimator, 1-click Max Context preset/profile, Optimus idle power sentinel clamping, and unclipped Tuning footer. Verified on Windows x64, Windows 11 ARM64, Apple Silicon macOS, and Ubuntu Linux." \
               --latest
           fi
 

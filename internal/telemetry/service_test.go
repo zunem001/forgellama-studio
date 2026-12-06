@@ -21,7 +21,6 @@ func TestParseNvidiaCSVLine(t *testing.T) {
 		if !s.UnifiedMemory || !s.RAMDerived {
 			t.Fatalf("expected UnifiedMemory=true RAMDerived=true, got %+v", s)
 		}
-		// 128 GB * 1024 * 0.85 = 111411 MiB
 		if s.VRAMTotalMiB < 110000 || s.VRAMTotalMiB > 113000 {
 			t.Fatalf("unexpected GB10 unified total MiB: %d", s.VRAMTotalMiB)
 		}
@@ -38,9 +37,18 @@ func TestParseNvidiaCSVLine(t *testing.T) {
 		if !s.UnifiedMemory {
 			t.Fatalf("expected UnifiedMemory=true, got %+v", s)
 		}
-		// 64 GB * 1024 * 0.85 = 55706 MiB
 		if s.VRAMTotalMiB < 55000 || s.VRAMTotalMiB > 56500 {
 			t.Fatalf("unexpected RTX Spark total MiB: %d", s.VRAMTotalMiB)
+		}
+	})
+
+	t.Run("NVIDIA Optimus D3cold idle 590W sentinel ignored", func(t *testing.T) {
+		s, ok := ParseNvidiaCSVLine("NVIDIA GeForce RTX 4060 Laptop GPU, 0, 8188, 0, 61, 590.07", 10.3, 31.3, "AMD Ryzen 7 8845HS", "amd64")
+		if !ok {
+			t.Fatalf("expected valid parse")
+		}
+		if s.GPUPowerW != -1 {
+			t.Fatalf("expected bogus idle 590W power sentinel to clamp to -1, got %.1f", s.GPUPowerW)
 		}
 	})
 }

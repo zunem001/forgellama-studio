@@ -499,7 +499,10 @@ func ParseNvidiaCSVLine(line string, ramUsedGB, ramTotalGB float64, cpuName, arc
 	}
 	if len(parts) >= 6 {
 		if pv, err := strconv.ParseFloat(strings.TrimSpace(parts[5]), 64); err == nil {
-			power = math.Round(pv*10) / 10
+			// Guard against NVIDIA Optimus D3cold wake sentinel readings (e.g. 590W / 655.35W at 0% idle)
+			if pv >= 0 && pv <= 800 && !(pv > 480 && (errUtil != nil || util <= 3)) {
+				power = math.Round(pv*10) / 10
+			}
 		}
 	}
 

@@ -30,7 +30,7 @@ import (
 	"github.com/zunem001/forgellama-studio/internal/telemetry"
 )
 
-const AppVersion = "1.3.0"
+const AppVersion = "1.4.0"
 
 //go:embed ui
 var embeddedUI embed.FS
@@ -93,6 +93,7 @@ func main() {
 		shutdownCh: make(chan struct{}),
 		engineInst: engine.NewInstaller(),
 	}
+	app.engineInst.SetDataDir(dataDir)
 
 	if *selfTest {
 		app.runSelfTest(cfg)
@@ -140,7 +141,9 @@ func main() {
 		}
 	}
 
-	_ = config.Save(dataDir, cfg)
+	if *portFlag == 0 {
+		_ = config.Save(dataDir, cfg)
+	}
 
 	app.telemetry = telemetry.NewService(cfg.ServerPort, app.logPath, app.pidPath, cfg.Flags)
 	app.telemetry.QueryGPUOnceSync()
@@ -974,6 +977,30 @@ func (a *App) openChat() {
 	_ = platform.OpenURL(fmt.Sprintf("http://127.0.0.1:%d/", cfg.ServerPort))
 }
 
+func resolveActiveModelMaxContext(cfg config.Config, snap telemetry.Snapshot) int {
+	if snap.ModelPath != "" {
+		if m := models.InspectGGUFHeader(snap.ModelPath); m.MaxContext > 0 {
+			return m.MaxContext
+		}
+	}
+	// Fallback: inspect -m argument from configured flags
+	fields := strings.Fields(cfg.Flags)
+	for i := 0; i < len(fields)-1; i++ {
+		if fields[i] == "-m" || fields[i] == "--model" {
+			f := strings.Trim(fields[i+1], `"`)
+			p := f
+			if !filepath.IsAbs(p) && cfg.ModelDir != "" {
+				p = filepath.Join(cfg.ModelDir, f)
+			}
+			if m := models.InspectGGUFHeader(p); m.MaxContext > 0 {
+				return m.MaxContext
+			}
+			break
+		}
+	}
+	return 0
+}
+
 func (a *App) runningCmd(snap telemetry.Snapshot) string {
 	if snap.PID != nil && *snap.PID > 0 && snap.Status != "stopped" && snap.Status != "error" {
 		return platform.GetProcessCommandLine(*snap.PID)
@@ -1082,6 +1109,7 @@ func (a *App) buildStatusPayload(snap telemetry.Snapshot) map[string]any {
 		}
 	}
 	engStatus := a.engineInst.GetStatus(cfg, snap.Specs)
+	modelMaxCtx := resolveActiveModelMaxContext(cfg, snap)
 	return map[string]any{
 		"version":            AppVersion,
 		"status":             snap.Status,
@@ -1092,6 +1120,7 @@ func (a *App) buildStatusPayload(snap telemetry.Snapshot) map[string]any {
 		"health":             snap.Health,
 		"model":              snap.Model,
 		"modelPath":          snap.ModelPath,
+		"modelMaxContext":    modelMaxCtx,
 		"quantization":       snap.Quantization,
 		"buildInfo":          snap.BuildInfo,
 		"context":            snap.Context,

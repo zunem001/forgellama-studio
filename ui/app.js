@@ -8,6 +8,7 @@
     status: null,
     config: null,
     engineDetails: null,
+    wasEngineInstalling: false,
     presets: [],
     selectedPresetId: null,
     configDirty: false,
@@ -87,6 +88,21 @@
   }
 
   function fmtInt(n) { return n == null ? "0" : Number(n).toLocaleString(); }
+
+  function fmtCtxShort(n) {
+    const v = Number(n || 0);
+    if (!v || v <= 0) return "";
+    if (v >= 1048576) {
+      const m = v / 1048576;
+      return (Math.abs(m - Math.round(m)) < 0.04 ? Math.round(m) : m.toFixed(1)) + "M";
+    }
+    if (v >= 1000000) return (v / 1000000).toFixed(1).replace(/\.0$/, "") + "M";
+    if (v >= 1024) {
+      const k = v / 1024;
+      return (Math.abs(k - Math.round(k)) < 0.04 ? Math.round(k) : Math.round(v / 1000)) + "K";
+    }
+    return String(v);
+  }
 
   function fmtCompact(n) {
     const v = Number(n || 0);
@@ -391,6 +407,18 @@
     const backendTag = (s.gpuBackend || "cpu").toUpperCase();
     const engInfo = s.engine || {};
     const docInfo = engInfo.doctor || {};
+
+    // Auto-sync cfgExe whenever backend updates serverPath (e.g. after managed engine install)
+    const nowInst = !!(engInfo && engInfo.installing);
+    if (state.wasEngineInstalling && !nowInst) {
+      loadConfig();
+      loadEngineStatus();
+    }
+    state.wasEngineInstalling = nowInst;
+    if (!state.configDirty && s.serverPath && $("cfgExe") && $("cfgExe").value !== s.serverPath) {
+      $("cfgExe").value = s.serverPath;
+      updatePathBadges(!!s.serverExists, !(state.config && state.config.modelDirExists === false));
+    }
     const buildBadge = $("buildBadge");
     const shortBuild = docInfo.installedBuild || (s.buildInfo ? s.buildInfo.split("-")[0] : "");
     const buildTxt = shortBuild
@@ -484,7 +512,13 @@
     if (s.quantization) pills.push(`<span class="spec-pill">${escHtml(s.quantization)}</span>`);
     else if (activePresetObj && activePresetObj.badge) pills.push(`<span class="spec-pill">${escHtml(activePresetObj.badge)}</span>`);
     const ctxVal = s.context || s.configuredContext;
-    if (ctxVal) pills.push(`<span class="spec-pill mono">${fmtInt(ctxVal)} context</span>`);
+    const modelMax = s.modelMaxContext || (activePresetObj && activePresetObj.maxContext) || 0;
+    if (ctxVal) {
+      const ctxLabel = (modelMax && modelMax > ctxVal)
+        ? `${fmtInt(ctxVal)} / ${fmtCtxShort(modelMax)} max ctx`
+        : `${fmtInt(ctxVal)} context`;
+      pills.push(`<span class="spec-pill mono">${ctxLabel}</span>`);
+    }
     if (s.siliconArch && s.siliconArch !== "x86_64") {
       pills.push(`<span class="spec-pill cap">${escHtml(s.siliconArch)}</span>`);
     }
@@ -596,7 +630,7 @@
       const util = Math.max(0, Math.min(100, Math.round(s.gpuUtil)));
       setHtml($("mGpuUtil"), `${util}<span class="mc-unit">%</span>`);
       setText($("mGpuTherm"), s.gpuTempC != null ? `${s.gpuTempC}°C` : "—°C");
-      setText($("mGpuPower"), s.gpuPowerW != null ? `Power draw: ${Number(s.gpuPowerW).toFixed(1)} W` : "Power: —");
+      setText($("mGpuPower"), s.gpuPowerW != null ? `Power draw: ${Number(s.gpuPowerW).toFixed(1)} W` : (util === 0 ? "Low-power idle" : "Power: —"));
       setText($("mGpuState"), util >= 75 ? "High load" : util >= 20 ? "Active" : "Idle");
       setBar("barGpu", util, 80, 95);
       renderSparkline($("sparkGpu"), (s.history && s.history.gpu) || [], "#38bdf8", 100);
@@ -760,21 +794,31 @@
     const doc = eng.doctor || {};
 
     const gpuName = eng.gpuName || (state.status && state.status.gpuName) || "CPU-Only System";
-    $("engGpuHeadline").textContent = `${shortGpuName(gpuName)} · Compatible Stack: ${eng.variant || "native"}`;
+    const activeVariant = doc.installedVariant || eng.installedVariant || eng.variant || "native";
+    const cudaTxt = eng.cudaMaxVer ? `NVIDIA Driver ${eng.gpuDriver || ""} supports up to CUDA ${eng.cudaMaxVer}. ` : "";
     const pill = $("engCompatPill");
+
     if (doc.missingCudart) {
+      $("engGpuHeadline").textContent = `${shortGpuName(gpuName)} · Missing CUDA Runtime DLLs`;
       pill.textContent = "⚠ CUDA Runtime Missing";
       pill.className = "pill fit-large";
-    } else if (doc.healthy) {
-      pill.textContent = eng.updateAvailable ? `✓ Healthy · Update ${eng.latestTag} Available` : "✓ Runtime Verified";
+      $("engCompatSub").textContent = "Detected ggml-cuda without companion cudart / cuBLAS libraries. Click Repair Missing CUDA Runtime below.";
+    } else if (doc.healthy && !eng.updateAvailable) {
+      $("engGpuHeadline").textContent = `✓ Active & Up to Date — ${shortGpuName(gpuName)} (${activeVariant})`;
+      pill.textContent = "✓ Installed & Up to Date";
       pill.className = "pill fit-gpu";
+      $("engCompatSub").textContent = `Build ${doc.installedBuild || eng.latestTag || "latest"} is installed and verified on your system${eng.cudaMaxVer ? ` (Driver ${eng.gpuDriver || ""} supports CUDA ≤ ${eng.cudaMaxVer})` : ""}. You don't need to download anything else here.`;
+    } else if (doc.healthy && eng.updateAvailable) {
+      $("engGpuHeadline").textContent = `${shortGpuName(gpuName)} · Active Pack: ${activeVariant}`;
+      pill.textContent = `↑ Update ${eng.latestTag} Available`;
+      pill.className = "pill partial";
+      $("engCompatSub").textContent = `Currently running ${doc.installedBuild || "older build"}. Click Update below to upgrade cleanly to ${eng.latestTag}.`;
     } else {
+      $("engGpuHeadline").textContent = `${shortGpuName(gpuName)} · Compatible Stack: ${eng.variant || "native"}`;
       pill.textContent = "Setup Required";
       pill.className = "pill partial";
+      $("engCompatSub").textContent = `${cudaTxt}ForgeLlama automatically pairs llama.cpp with matching GPU/CUDA runtime libraries and checks compatibility before install.`;
     }
-
-    const cudaTxt = eng.cudaMaxVer ? `NVIDIA Driver ${eng.gpuDriver || ""} supports up to CUDA ${eng.cudaMaxVer}. ` : "";
-    $("engCompatSub").textContent = `${cudaTxt}ForgeLlama automatically pairs llama.cpp with matching GPU/CUDA runtime libraries and checks compatibility before install.`;
 
     const hwChips = [];
     if (eng.gpuDriver) hwChips.push(`<span class="adv-spec-chip">Driver ${escHtml(eng.gpuDriver)}</span>`);
@@ -796,7 +840,7 @@
     if (!doc.installed) {
       btnUpd.textContent = `Install ${eng.variant || "Recommended"} (${eng.latestTag || "Latest"})`;
     } else if (eng.updateAvailable) {
-      btnUpd.textContent = `Install ${eng.latestTag} into Managed Engine`;
+      btnUpd.textContent = `Update to ${eng.latestTag}`;
     }
 
     const checksGrid = $("engChecksGrid");
@@ -814,6 +858,61 @@
       `;
     }).join("");
 
+    // Render Active Engine Binary switcher whenever multiple llama-server installations exist on this PC
+    const knownWrap = $("engKnownWrap");
+    const knownBins = toArr(eng.knownBinaries);
+    if (knownWrap) {
+      if (knownBins.length > 1) {
+        knownWrap.classList.remove("hidden");
+        knownWrap.innerHTML = `<div class="eng-known-title">Detected llama-server Installations on This PC (${knownBins.length})</div>`;
+        knownBins.forEach((kb) => {
+          const row = document.createElement("div");
+          row.className = "eng-known-row" + (kb.active ? " active" : "");
+          row.innerHTML = `
+            <div class="eng-known-info">
+              <div class="eng-known-head">
+                <span>${escHtml(kb.label)}</span>
+                ${kb.build ? `<span class="pill quant">${escHtml(kb.build)}</span>` : ""}
+                ${kb.variant ? `<span class="pill quant">${escHtml(kb.variant)}</span>` : ""}
+              </div>
+              <div class="eng-known-path" title="${escHtml(kb.path)}">${escHtml(kb.path)}</div>
+            </div>
+            <div>
+              ${kb.active
+                ? `<span class="pill live">✓ Currently Active</span>`
+                : `<button type="button" class="mini-btn btn-use-bin">Use This Binary</button>`}
+            </div>
+          `;
+          const btnUse = row.querySelector(".btn-use-bin");
+          if (btnUse) {
+            btnUse.onclick = async () => {
+              btnUse.disabled = true;
+              try {
+                const r = await apiFetch("/api/config", {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json; charset=utf-8" },
+                  body: JSON.stringify({ llamaServer: kb.path })
+                }, true);
+                const j = await r.json();
+                if (!j.ok) { toast(j.error || "Could not switch engine binary"); btnUse.disabled = false; return; }
+                toast(`Switched active engine to ${kb.label}${kb.build ? " (" + kb.build + ")" : ""}`);
+                await loadConfig();
+                await pollStatus();
+                await loadEngineStatus();
+              } catch {
+                toast("Could not switch engine binary");
+                btnUse.disabled = false;
+              }
+            };
+          }
+          knownWrap.appendChild(row);
+        });
+      } else {
+        knownWrap.classList.add("hidden");
+        knownWrap.innerHTML = "";
+      }
+    }
+
     $("engLatestTag").textContent = eng.latestTag ? `Release ${eng.latestTag}` : "Offline";
     const grid = $("engVariantsGrid");
     const vars = toArr(eng.variants);
@@ -822,36 +921,99 @@
       return;
     }
 
-    grid.innerHTML = "";
-    vars.forEach((v) => {
+    const buildVariantCard = (v) => {
       const card = document.createElement("div");
-      card.className = "eng-var-card" + (v.recommended ? " recommended" : "") + (!v.compatible ? " incompat" : "");
-      const badgeHtml = v.recommended
-        ? `<span class="pill rec">★ Recommended for Your Hardware</span>`
-        : (v.compatible ? `<span class="pill fit-gpu">✓ Compatible</span>` : `<span class="pill fit-large">⚠ Incompatible</span>`);
+      card.className = "eng-var-card"
+        + (v.installed ? " installed" : (v.recommended ? " recommended" : ""))
+        + (!v.compatible ? " incompat" : "");
+
+      const badges = [];
+      if (v.installed) {
+        badges.push(`<span class="pill live">✓ Installed &amp; Active${doc.installedBuild ? " · " + escHtml(doc.installedBuild) : ""}</span>`);
+        if (v.recommended) badges.push(`<span class="pill rec">★ Best for Your GPU</span>`);
+      } else if (v.recommended) {
+        badges.push(`<span class="pill rec">★ Recommended for Your Hardware</span>`);
+      } else if (v.compatible) {
+        badges.push(`<span class="pill fit-gpu">✓ Compatible</span>`);
+      } else {
+        badges.push(`<span class="pill fit-large">⚠ Incompatible</span>`);
+      }
+
       const filesHtml = toArr(v.assets).map((a, idx) =>
         `<span class="eng-file-chip ${a.role === "cudart" ? "cudart" : ""}">${idx + 1}. ${escHtml(a.name)} (${Number(a.sizeMB || 0).toFixed(1)} MB)</span>`
       ).join("");
+
+      let actionsHtml = "";
+      if (v.installed && v.upToDate) {
+        actionsHtml = `
+          <button type="button" class="mini-btn ok" disabled>✓ Installed (Up to Date)</button>
+          <button type="button" class="mini-btn btn-reinst-var" title="Cleanly re-download and reinstall this stack" ${eng.installing ? "disabled" : ""}>Reinstall</button>
+        `;
+      } else if (v.installed && !v.upToDate) {
+        actionsHtml = `
+          <button type="button" class="mini-btn accent btn-inst-var" ${eng.installing ? "disabled" : ""}>Update to ${escHtml(eng.latestTag || "Latest")}</button>
+        `;
+      } else {
+        const lbl = doc.healthy ? (v.compatible ? "Switch to This Pack" : "Install Anyway") : (v.compatible ? "Install Stack" : "Install Anyway");
+        const btnCls = (!doc.healthy && v.recommended) ? "accent" : "";
+        actionsHtml = `
+          <button type="button" class="mini-btn ${btnCls} btn-inst-var" ${eng.installing ? "disabled" : ""}>${lbl}</button>
+        `;
+      }
 
       card.innerHTML = `
         <div class="eng-var-left">
           <div class="eng-var-head">
             <span class="eng-var-title">${escHtml(v.label)}</span>
             <span class="pill quant">${escHtml(v.id)}</span>
-            ${badgeHtml}
+            ${badges.join("")}
           </div>
           <div class="eng-var-desc">${escHtml(v.description)}</div>
-          <div class="eng-var-note">${escHtml(v.compatNote)}</div>
+          <div class="eng-var-note">${escHtml(v.installed && v.upToDate ? `Installed and verified on disk (${doc.installedBuild || eng.latestTag || "current"}) — no download needed.` : v.compatNote)}</div>
           <div class="eng-var-files">${filesHtml}</div>
         </div>
         <div class="eng-var-right">
           <span class="eng-var-size">${Number(v.totalSizeMB || 0).toFixed(0)} MB</span>
-          <button class="mini-btn ${v.recommended ? "accent" : ""} btn-inst-var" ${eng.installing ? "disabled" : ""}>${v.compatible ? "Install Stack" : "Install Anyway"}</button>
+          ${actionsHtml}
         </div>
       `;
-      card.querySelector(".btn-inst-var").onclick = () => installEngine({ variant: v.id });
-      grid.appendChild(card);
-    });
+      const btnInst = card.querySelector(".btn-inst-var");
+      if (btnInst) btnInst.onclick = () => installEngine({ variant: v.id });
+      const btnReinst = card.querySelector(".btn-reinst-var");
+      if (btnReinst) {
+        btnReinst.onclick = () => {
+          if (window.confirm(`Re-download and cleanly reinstall ${v.label} (${eng.latestTag || "latest"})?`)) {
+            installEngine({ variant: v.id });
+          }
+        };
+      }
+      return card;
+    };
+
+    const installedVars = vars.filter((v) => v.installed);
+    const otherVars = vars.filter((v) => !v.installed);
+
+    grid.innerHTML = "";
+    if (installedVars.length > 0) {
+      installedVars.forEach((v) => grid.appendChild(buildVariantCard(v)));
+      if (otherVars.length > 0) {
+        const det = document.createElement("details");
+        det.className = "eng-alt-details";
+        if (!doc.healthy) det.open = true;
+        det.innerHTML = `
+          <summary>
+            <span class="eng-alt-summary-left"><span class="eng-alt-chevron">▸</span> Other Available Runtime Packs (${otherVars.length} optional alternatives)</span>
+            <span class="pill quant">Click to switch backend</span>
+          </summary>
+          <div class="eng-alt-body"></div>
+        `;
+        const body = det.querySelector(".eng-alt-body");
+        otherVars.forEach((v) => body.appendChild(buildVariantCard(v)));
+        grid.appendChild(det);
+      }
+    } else {
+      vars.forEach((v) => grid.appendChild(buildVariantCard(v)));
+    }
   }
 
   async function installEngine(opts) {
@@ -1112,6 +1274,7 @@
         if ($(id)) $(id).textContent = diskTxt;
       });
       renderLocalModels();
+      if ($("cfgFlags") && $("cfgFlags").value) syncControlsFromFlags($("cfgFlags").value);
       if (state.status) updateReadinessCard(state.status, state.status.status || "stopped");
     } catch {}
   }
@@ -1129,6 +1292,8 @@
 
       const pills = [];
       if (m.quantization) pills.push(`<span class="pill quant">${escHtml(m.quantization)}</span>`);
+      if (m.maxContext) pills.push(`<span class="pill fit-gpu">Max ${escHtml(fmtCtxShort(m.maxContext))} ctx</span>`);
+      if (m.blockCount) pills.push(`<span class="pill quant">${m.blockCount} layers</span>`);
       if (m.inUse) pills.push(`<span class="pill live">● Currently Loaded</span>`);
       if (m.kind === "mmproj") pills.push(`<span class="pill vision">Vision Projector</span>`);
       if (m.kind === "partial") pills.push(`<span class="pill partial">Incomplete Download</span>`);
@@ -1528,6 +1693,160 @@
     return replacement ? `${flags.trim()} ${replacement}`.trim() : flags.trim();
   }
 
+  function extractModelFileFromFlags(flags) {
+    const f = String(flags || "");
+    const m = f.match(/(?:^|\s)(?:-m|--model)\s+(?:"([^"]+)"|'([^']+)'|(\S+))/);
+    const raw = (m && (m[1] || m[2] || m[3])) || "";
+    if (!raw) return "";
+    return raw.replace(/^.*[/\\]/, "").toLowerCase();
+  }
+
+  function getActiveModelMeta() {
+    const flags = ($("cfgFlags") && $("cfgFlags").value) || "";
+    const modelBase = extractModelFileFromFlags(flags);
+    if (modelBase) {
+      const lm = state.localModels.find((m) => String(m.id || "").toLowerCase() === modelBase);
+      if (lm && lm.maxContext) {
+        return {
+          maxContext: lm.maxContext || 0,
+          blockCount: lm.blockCount || 0,
+          expertCount: lm.expertCount || 0,
+          expertUsedCount: lm.expertUsedCount || 0,
+          kvBytesPerTokenF16: lm.kvBytesPerTokenF16 || 0,
+          sizeGB: lm.sizeGB || 0,
+          name: lm.name || ""
+        };
+      }
+      const pm = state.presets.find((p) => p.primaryFile && p.primaryFile.toLowerCase() === modelBase && p.maxContext);
+      if (pm) {
+        return {
+          maxContext: pm.maxContext || 0,
+          blockCount: pm.blockCount || 0,
+          expertCount: pm.expertCount || 0,
+          expertUsedCount: pm.expertUsedCount || 0,
+          kvBytesPerTokenF16: pm.kvBytesPerTokenF16 || 0,
+          sizeGB: pm.sizeGB || 0,
+          name: pm.name || ""
+        };
+      }
+    }
+    const sel = state.presets.find((p) => p.id === state.selectedPresetId);
+    if (sel && (sel.maxContext || sel.kvBytesPerTokenF16)) {
+      return {
+        maxContext: sel.maxContext || 0,
+        blockCount: sel.blockCount || 0,
+        expertCount: sel.expertCount || 0,
+        expertUsedCount: sel.expertUsedCount || 0,
+        kvBytesPerTokenF16: sel.kvBytesPerTokenF16 || 0,
+        sizeGB: sel.sizeGB || 0,
+        name: sel.name || ""
+      };
+    }
+    const statusMax = (state.status && state.status.modelMaxContext) || 0;
+    return { maxContext: statusMax, blockCount: 0, expertCount: 0, expertUsedCount: 0, kvBytesPerTokenF16: 0, sizeGB: 0, name: "" };
+  }
+
+  function renderContextChips(currentCtxStr) {
+    const meta = getActiveModelMeta();
+    const maxCtx = meta.maxContext || 0;
+    const lbl = $("lblModelMaxCtx");
+    if (lbl) {
+      if (maxCtx > 0) {
+        setText(lbl, `Model Max: ${fmtCtxShort(maxCtx)} (${fmtInt(maxCtx)} tokens)`);
+        lbl.title = "Native maximum context window read directly from this GGUF model's header";
+      } else {
+        setText(lbl, "Model Max: Auto");
+        lbl.title = "Context window ceiling";
+      }
+    }
+
+    const maxProfBtn = $("btnProfileMaxCtx");
+    if (maxProfBtn) {
+      setText(maxProfBtn, maxCtx > 0 ? `🌌 ${fmtCtxShort(maxCtx)} Max Context` : "🌌 Max Context");
+    }
+
+    const ladder = [8192, 16384, 32768, 65536, 131072, 262144, 524288, 1048576, 2097152];
+    let steps = [];
+    if (maxCtx > 0) {
+      steps = ladder.filter((v) => v <= maxCtx);
+      const last = steps[steps.length - 1] || 0;
+      if (last === 0 || Math.abs(maxCtx - last) / maxCtx > 0.04) {
+        steps.push(maxCtx);
+      }
+    } else {
+      steps = [8192, 16384, 32768, 65536, 131072];
+    }
+
+    const chipsEl = $("ctxChips");
+    if (!chipsEl) return;
+    const key = `${steps.join(",")}|${maxCtx}`;
+    if (chipsEl.dataset.key !== key) {
+      chipsEl.dataset.key = key;
+      chipsEl.innerHTML = steps.map((v, idx) => {
+        const isMax = maxCtx > 0 && idx === steps.length - 1 && Math.abs(v - maxCtx) / maxCtx < 0.04;
+        const label = isMax ? `★ ${fmtCtxShort(v)} Max` : fmtCtxShort(v);
+        const title = isMax ? `Set to model's full native ${fmtInt(v)}-token context window` : `Set context to ${fmtInt(v)} tokens`;
+        return `<button type="button" class="ctx-chip${isMax ? " max-chip" : ""}" data-ctx="${v}" title="${title}">${label}</button>`;
+      }).join("");
+    }
+
+    const curNum = parseInt(currentCtxStr, 10) || 0;
+    [...chipsEl.children].forEach((b) => {
+      const bv = parseInt(b.dataset.ctx, 10) || 0;
+      const match = curNum > 0 && (bv === curNum || (bv > 0 && Math.abs(bv - curNum) / bv <= 0.03));
+      b.classList.toggle("active", match);
+    });
+  }
+
+  function updateContextFootprint(ctxVal, kvType) {
+    const bar = $("ctxFootprintBar");
+    if (!bar) return;
+    if (!ctxVal || ctxVal <= 0) {
+      bar.classList.add("hidden");
+      return;
+    }
+    const meta = getActiveModelMeta();
+    const maxCtx = meta.maxContext || 0;
+    const kv = (kvType || "").toLowerCase();
+    const mult = (kv === "q4_0" || kv === "q4_1") ? 0.31 : (kv === "q8_0" ? 0.54 : 1.0);
+    const kvLabel = kv ? kv : "f16";
+    const bytesPerTok = meta.kvBytesPerTokenF16 > 0 ? meta.kvBytesPerTokenF16 : 163840;
+    const kvGB = (ctxVal * bytesPerTok * mult) / 1073741824;
+    const words = Math.round(ctxVal * 0.75);
+    const pages = Math.max(1, Math.round(words / 350));
+
+    const ramTotalGB = (state.status && state.status.ramTotalGB) || (state.advisorReport && state.advisorReport.hardware && state.advisorReport.hardware.ramTotalGB) || 0;
+    const exceedsNative = maxCtx > 0 && ctxVal > maxCtx;
+    const needQ4Hint = ctxVal >= 262144 && kv !== "q4_0";
+    const heavyMem = ramTotalGB > 0 && kvGB > ramTotalGB * 0.6;
+
+    bar.className = "ctx-footprint" + (exceedsNative || heavyMem ? " heavy" : (needQ4Hint ? " warn" : ""));
+    const kvStr = kvGB >= 10 ? kvGB.toFixed(1) : kvGB.toFixed(2);
+    let extraNote = "";
+    if (exceedsNative) {
+      extraNote = ` · ⚠ Exceeds model native ${fmtCtxShort(maxCtx)} limit`;
+    } else if (heavyMem) {
+      extraNote = kv === "q4_0"
+        ? ` · Heavy for ${ramTotalGB.toFixed(0)} GB RAM (consider a smaller context window)`
+        : ` · Heavy for ${ramTotalGB.toFixed(0)} GB RAM (try q4_0 KV or lower context)`;
+    }
+    const q4Btn = needQ4Hint
+      ? `<button type="button" class="mini-btn accent" id="btnQuickQ4Kv" style="height:22px;font-size:10.5px;">Enable q4_0 KV Compression</button>`
+      : "";
+
+    bar.innerHTML = `
+      <span class="ctx-fp-text">≈ <strong>${fmtInt(words)}</strong> words (~${fmtInt(pages)} pages) · Est. KV cache: <strong>~${kvStr} GB</strong> (${escHtml(kvLabel)})${escHtml(extraNote)}</span>
+      ${q4Btn}
+    `;
+    const btn = $("btnQuickQ4Kv");
+    if (btn) {
+      btn.onclick = () => {
+        applyTunerChange("kv", "q4_0");
+        toast("Enabled q4_0 KV cache compression (~69% memory savings)");
+      };
+    }
+  }
+
   function syncControlsFromFlags(flags) {
     const ctx = readFlagVal(flags, /(?:^|\s)(?:-c|--ctx-size)\s+(\d+)/);
     const port = readFlagVal(flags, /(?:^|\s)(?:--port|-p)\s+(\d+)/);
@@ -1551,7 +1870,8 @@
     $("tuneTopP").value = topP;
     $("tuneTopK").value = topK;
 
-    [...$("ctxChips").children].forEach((b) => { b.classList.toggle("active", b.dataset.ctx === ctx); });
+    renderContextChips(ctx);
+    updateContextFootprint(parseInt(ctx, 10) || 0, kv);
   }
 
   function applyTunerChange(kind, val) {
@@ -1593,10 +1913,19 @@
     } else if (profile === "context") {
       f = upsertFlag(f, /(^|\s)(?:-ngl|--n-gpu-layers)\s+\d+/, "-ngl 99");
       f = upsertFlag(f, /(^|\s)(?:-fa|--flash-attn)\s+\S+/, "-fa on");
-      f = upsertFlag(f, /(^|\s)(?:-c|--ctx-size)\s+\d+/, "-c 64000");
+      f = upsertFlag(f, /(^|\s)(?:-c|--ctx-size)\s+\d+/, "-c 65536");
       f = upsertFlag(f, /(^|\s)(?:-ctk|--cache-type-k)\s+\S+/, "-ctk q4_0");
       f = upsertFlag(f, /(^|\s)(?:-ctv|--cache-type-v)\s+\S+/, "-ctv q4_0");
       toast("Applied 📚 64K Long Context profile (Q4 KV compression)");
+    } else if (profile === "maxctx") {
+      const meta = getActiveModelMeta();
+      const targetCtx = meta.maxContext > 0 ? meta.maxContext : 131072;
+      f = upsertFlag(f, /(^|\s)(?:-ngl|--n-gpu-layers)\s+\d+/, "-ngl 99");
+      f = upsertFlag(f, /(^|\s)(?:-fa|--flash-attn)\s+\S+/, "-fa on");
+      f = upsertFlag(f, /(^|\s)(?:-c|--ctx-size)\s+\d+/, `-c ${targetCtx}`);
+      f = upsertFlag(f, /(^|\s)(?:-ctk|--cache-type-k)\s+\S+/, "-ctk q4_0");
+      f = upsertFlag(f, /(^|\s)(?:-ctv|--cache-type-v)\s+\S+/, "-ctv q4_0");
+      toast(`Applied 🌌 ${fmtCtxShort(targetCtx)} Max Context profile (Q4 KV compression + Flash Attn)`);
     } else if (profile === "unified") {
       f = upsertFlag(f, /(^|\s)(?:-ngl|--n-gpu-layers)\s+\d+/, "-ngl 99");
       f = upsertFlag(f, /(^|\s)(?:-fa|--flash-attn)\s+\S+/, "-fa on");
@@ -1678,7 +2007,8 @@
         <div class="pc-tags">
           ${p.badge ? `<span class="pc-tag">${escHtml(p.badge)}</span>` : ""}
           ${p.sizeGB ? `<span class="pc-tag">${p.sizeGB} GB</span>` : ""}
-          ${p.context ? `<span class="pc-tag">${Math.round(p.context / 1000)}K ctx</span>` : ""}
+          ${p.context ? `<span class="pc-tag">${escHtml(fmtCtxShort(p.context))} ctx</span>` : ""}
+          ${p.maxContext && p.maxContext > (p.context || 0) ? `<span class="pc-tag">Max ${escHtml(fmtCtxShort(p.maxContext))}</span>` : ""}
           ${p.vision ? `<span class="pc-tag">Vision</span>` : ""}
         </div>
       `;
@@ -2118,6 +2448,7 @@ console.log(response.choices[0].message.content);`;
     if (view === "advisor") loadAdvisor();
     if (view === "local") loadLocalModels();
     if (view === "engine") loadEngineStatus();
+    if (view === "config" && $("cfgFlags") && $("cfgFlags").value) syncControlsFromFlags($("cfgFlags").value);
     if (view === "hub") {
       pollDownloads();
       if (!state.hfLoadedOnce) searchHf("");
@@ -2325,6 +2656,7 @@ console.log(response.choices[0].message.content);`;
       ["speed", "Profile: ⚡ Max GPU Speed", "Full GPU offload + Flash Attention + 16K Q8 cache"],
       ["balanced", "Profile: ⚖ Balanced 32K", "Balanced 32K context + Q8 KV compression"],
       ["context", "Profile: 📚 64K Long Context", "64K context + Q4 KV memory compression"],
+      ["maxctx", "Profile: 🌌 Model Max Context", "Set context to this model's full native limit (e.g. 1M) with Q4 KV cache"],
       ["unified", "Profile: 🔋 Unified / ARM Optimal", "Optimized for RTX/DGX Spark, Snapdragon & Apple Silicon"],
       ["safe", "Profile: 🛡 Low-VRAM Safe Mode", "Compact 8K context + Q4 KV cache"]
     ].forEach(([prof, title, sub]) => {
@@ -2413,7 +2745,10 @@ console.log(response.choices[0].message.content);`;
   document.querySelectorAll("[data-profile]").forEach((btn) => {
     btn.onclick = () => applySmartProfile(btn.dataset.profile);
   });
-  $("ctxChips").querySelectorAll(".ctx-chip").forEach((chip) => { chip.onclick = () => applyTunerChange("ctx", chip.dataset.ctx); });
+  $("ctxChips").addEventListener("click", (e) => {
+    const chip = e.target.closest(".ctx-chip");
+    if (chip && chip.dataset.ctx) applyTunerChange("ctx", chip.dataset.ctx);
+  });
   $("tuneCtx").onchange = (e) => applyTunerChange("ctx", e.target.value);
   $("tunePort").onchange = (e) => applyTunerChange("port", e.target.value);
   $("tuneKv").onchange = (e) => applyTunerChange("kv", e.target.value);

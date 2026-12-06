@@ -178,3 +178,28 @@ func TestCatalogWindowsAndLinuxARM64SparkAndSnapdragon(t *testing.T) {
 		t.Fatalf("expected ubuntu-cuda-13.5-arm64 + cudart recommended on DGX Spark GB10, got %+v", dgxSpark)
 	}
 }
+
+func TestInstalledVariantInferenceAndManifest(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "llama-server.exe")
+	_ = os.WriteFile(bin, []byte("stub"), 0644)
+	_ = os.WriteFile(filepath.Join(dir, "ggml-cuda.dll"), []byte("stub"), 0644)
+	_ = os.WriteFile(filepath.Join(dir, "cudart64_13.dll"), []byte("stub"), 0644)
+	_ = os.WriteFile(filepath.Join(dir, "cublas64_13.dll"), []byte("stub"), 0644)
+
+	specs := platform.SystemSpecs{OS: "windows", Arch: "amd64", HasGPU: true, GPUBackend: "cuda", CUDAMaxVer: "13.5"}
+	fakeVer := func(string) string { return "version: 1.1.1-dev (build 13034, commit abc)" }
+	doc := InspectDirectory(bin, specs, fakeVer)
+	if doc.InstalledVariant != "win-cuda-13.5-x64" || !doc.Healthy {
+		t.Fatalf("expected inferred win-cuda-13.5-x64 healthy, got %+v", doc)
+	}
+	if !variantMatchesInstalled("win-cuda-13.5-x64", doc.InstalledVariant) {
+		t.Fatalf("expected variantMatchesInstalled true")
+	}
+
+	writeEngineManifest(dir, "win-cuda-12.4-x64", "b13034")
+	doc2 := InspectDirectory(bin, specs, fakeVer)
+	if doc2.InstalledVariant != "win-cuda-12.4-x64" {
+		t.Fatalf("expected manifest variant win-cuda-12.4-x64 to take precedence, got %q", doc2.InstalledVariant)
+	}
+}
