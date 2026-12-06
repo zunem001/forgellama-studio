@@ -92,12 +92,12 @@ jobs:
       - name: Package macOS Apple Silicon (arm64) .app & .dmg
         run: |
           chmod +x ./installer/macos/package-macos.sh
-          ./installer/macos/package-macos.sh arm64 1.4.0
+          ./installer/macos/package-macos.sh arm64 1.5.0
       - name: Verify real macOS binary self-test & Metal hardware profiling
         run: |
           "./dist/ForgeLlama Studio.app/Contents/MacOS/ForgeLlamaStudio" --self-test --data-dir="$RUNNER_TEMP/forge-macos-data"
       - name: Package macOS Intel (x64) .app & .dmg
-        run: ./installer/macos/package-macos.sh amd64 1.4.0
+        run: ./installer/macos/package-macos.sh amd64 1.5.0
       - uses: actions/upload-artifact@v4
         with:
           name: macos-dist
@@ -155,7 +155,7 @@ jobs:
             gh release create "$TAG" release-artifacts/* \
               --repo "$GITHUB_REPOSITORY" \
               --title "ForgeLlama Studio ${TAG}" \
-              --notes "ForgeLlama Studio ${TAG}: Clear Installed-Pack state & manifest tracking (green Installed & Up to Date badges, collapsible optional backend packs, multi-binary switcher, automatic clean upgrades removing leftover CUDA 12 DLLs, and zero stale-path overwrite on save); Pure-Go GGUF header metadata inspector surfacing native model max context (up to 1M tokens for Qwen4-35B-A3B) with dynamic context chips, live KV-cache memory estimator, 1-click Max Context preset/profile, Optimus idle power sentinel clamping, and unclipped Tuning footer. Verified on Windows x64, Windows 11 ARM64, Apple Silicon macOS, and Ubuntu Linux." \
+              --notes "ForgeLlama Studio ${TAG}: Self-Hosted Personal AI Cloud & Authenticated API Gateway — turn your PC into your own worldwide OpenAI (/v1/*) & Anthropic (/v1/messages) API + Mobile Pocket Cloud Chat with 1-click free encrypted Cloudflare HTTPS Tunnel (Quick Tunnel or permanent Custom Domain token), LAN/Wi-Fi + Tailscale Mesh discovery, multi-key API Vault (sk-forge-...) with constant-time auth & rate limits, pure-Go QR phone pairing, Auto-Wake GPU on incoming requests, and OS sleep prevention while hosting. Verified on Windows x64, Windows 11 ARM64, Apple Silicon macOS, and Ubuntu Linux." \
               --latest
           fi
 

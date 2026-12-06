@@ -9,6 +9,11 @@
     config: null,
     engineDetails: null,
     wasEngineInstalling: false,
+    gateway: null,
+    selectedKeyId: null,
+    showSnippetKey: false,
+    qrPairingUrl: "",
+    lastTunnelState: "",
     presets: [],
     selectedPresetId: null,
     configDirty: false,
@@ -437,7 +442,22 @@
       engDot.classList.toggle("warn", !s.serverExists || !!docInfo.missingCudart);
     }
 
-    const ep = s.endpoint || `http://127.0.0.1:${s.port || 9931}/v1`;
+    const gwSum = s.gateway || null;
+    const cloudDot = $("dotCloudLive");
+    if (cloudDot) {
+      const cloudLive = !!(gwSum && (gwSum.tunnelState === "online" || gwSum.bindLan));
+      cloudDot.classList.toggle("hidden", !cloudLive);
+    }
+    if (gwSum && gwSum.tunnelState && gwSum.tunnelState !== state.lastTunnelState) {
+      state.lastTunnelState = gwSum.tunnelState;
+      if (state.activeView === "api" || gwSum.tunnelState === "online" || gwSum.tunnelState === "error") {
+        loadGatewayStatus();
+      }
+    }
+
+    const ep = (gwSum && gwSum.tunnelState === "online" && gwSum.publicUrl)
+      ? `${gwSum.publicUrl.replace(/\/+$/, "")}/v1`
+      : (s.endpoint || `http://127.0.0.1:${s.port || 9931}/v1`);
     $("endpointText").textContent = ep.replace(/^https?:\/\//, "");
     $("endpointText").dataset.full = ep;
 
@@ -2358,42 +2378,74 @@
     }
   }
 
-  /* ---------- API & Connect ---------- */
-  function updateApiTab(s) {
-    const port = (s && s.port) || 9931;
-    const model = (s && s.model) || "local";
-    const base = `http://127.0.0.1:${port}/v1`;
-    $("apiBaseUrl").textContent = base;
-    $("apiChatUrl").textContent = `${base}/chat/completions`;
-    $("apiModelId").textContent = model;
-    renderSnippet(base, model);
+  /* ---------- Personal AI Cloud & Authenticated API Gateway ---------- */
+  async function loadGatewayStatus() {
+    try {
+      const r = await apiFetch("/api/gateway/status", { cache: "no-store" }, false);
+      if (!r.ok) return;
+      state.gateway = await r.json();
+      const keys = toArr(state.gateway.keys);
+      if (!keys.some((k) => k.id === state.selectedKeyId)) {
+        state.selectedKeyId = (keys[0] && keys[0].id) || null;
+      }
+      renderGatewayView();
+    } catch {}
   }
 
-  function renderSnippet(base, model) {
-    const lang = state.snippetLang;
-    let code = "";
+  function getSelectedGatewayKey() {
+    const keys = toArr(state.gateway && state.gateway.keys);
+    return keys.find((k) => k.id === state.selectedKeyId) || keys[0] || null;
+  }
+
+  function getActiveGatewayOrigin() {
+    const gw = state.gateway;
+    if (!gw) return "http://127.0.0.1:9940";
+    if (gw.tunnel && gw.tunnel.state === "online" && gw.tunnel.publicUrl) {
+      return gw.tunnel.publicUrl.replace(/\/+$/, "");
+    }
+    if (gw.bindLan && toArr(gw.tailscaleUrls).length > 0) return gw.tailscaleUrls[0];
+    if (gw.bindLan && toArr(gw.lanUrls).length > 0) return gw.lanUrls[0];
+    return gw.localUrl || `http://127.0.0.1:${gw.port || 9940}`;
+  }
+
+  function updateApiTab(s) {
+    if (state.gateway) {
+      renderGatewaySnippets();
+      return;
+    }
+    const port = (s && s.port) || 9931;
+    const model = (s && s.model) || "local-model";
+    const base = `http://127.0.0.1:${port}/v1`;
+    if ($("apiBaseUrl")) setText($("apiBaseUrl"), base);
+    if ($("apiModelId")) setText($("apiModelId"), model);
+    renderSnippet(base, model, "sk-local", "sk-local");
+  }
+
+  function buildSdkSnippet(lang, base, model, apiKey) {
+    const origin = base.replace(/\/v1\/?$/, "");
     if (lang === "curl") {
-      code = `curl ${base}/chat/completions \\
+      return `curl ${base}/chat/completions \\
+  -H "Authorization: Bearer ${apiKey}" \\
   -H "Content-Type: application/json" \\
   -d '{
     "model": "${model}",
     "messages": [
-      { "role": "user", "content": "Hello! Summarize your capabilities in one sentence." }
+      { "role": "user", "content": "Hello from anywhere! Confirm you are running on my PC GPU." }
     ],
-    "temperature": 0.7,
     "stream": true
   }'`;
-    } else if (lang === "python") {
-      code = `from openai import OpenAI
+    }
+    if (lang === "python") {
+      return `from openai import OpenAI
 
 client = OpenAI(
     base_url="${base}",
-    api_key="sk-local",
+    api_key="${apiKey}",
 )
 
 stream = client.chat.completions.create(
     model="${model}",
-    messages=[{"role": "user", "content": "Write a haiku about local GPUs."}],
+    messages=[{"role": "user", "content": "Write a haiku about my private GPU cloud."}],
     stream=True,
 )
 
@@ -2401,30 +2453,448 @@ for chunk in stream:
     delta = chunk.choices[0].delta.content
     if delta:
         print(delta, end="", flush=True)`;
-    } else if (lang === "node") {
-      code = `import OpenAI from "openai";
+    }
+    if (lang === "node") {
+      return `import OpenAI from "openai";
 
 const client = new OpenAI({
   baseURL: "${base}",
-  apiKey: "sk-local",
+  apiKey: "${apiKey}",
 });
 
-const response = await client.chat.completions.create({
+const res = await client.chat.completions.create({
   model: "${model}",
-  messages: [{ role: "user", content: "Hello from Node.js!" }],
+  messages: [{ role: "user", content: "Hello from my app anywhere in the world!" }],
 });
 
-console.log(response.choices[0].message.content);`;
-    } else {
-      code = `// OpenAI-compatible client settings (Cursor, Continue, Cline, Open WebUI)
+console.log(res.choices[0].message.content);`;
+    }
+    if (lang === "anthropic") {
+      return `# Use your own PC GPU directly in Claude Code or Anthropic SDK!
+export ANTHROPIC_BASE_URL="${origin}"
+export ANTHROPIC_API_KEY="${apiKey}"
+
+# Or call /v1/messages directly via cURL:
+curl ${origin}/v1/messages \\
+  -H "x-api-key: ${apiKey}" \\
+  -H "anthropic-version: 2023-06-01" \\
+  -H "content-type: application/json" \\
+  -d '{
+    "model": "${model}",
+    "max_tokens": 512,
+    "messages": [{"role": "user", "content": "Hello from Claude Code!"}]
+  }'`;
+    }
+    return `// Cursor, Cline, Continue, Open WebUI, or Mobile Chat Apps:
 {
   "provider": "openai-compatible",
   "baseUrl": "${base}",
-  "apiKey": "sk-local",
+  "apiKey": "${apiKey}",
   "model": "${model}"
-}`;
+}
+
+// Instant Mobile Web Chat (open on your phone browser):
+// ${origin}/`;
+  }
+
+  function renderSnippet(base, model, displayKey, realKey) {
+    const lang = state.snippetLang;
+    const shown = buildSdkSnippet(lang, base, model, displayKey);
+    const full = buildSdkSnippet(lang, base, model, realKey);
+    const pre = $("snippetCode");
+    if (pre) {
+      pre.textContent = shown;
+      pre.dataset.copyFull = full;
     }
-    $("snippetCode").textContent = code;
+  }
+
+  function renderGatewaySnippets() {
+    const gw = state.gateway;
+    const s = state.status || {};
+    const base = (gw && gw.activeBaseUrl) || `http://127.0.0.1:${(gw && gw.port) || 9940}/v1`;
+    const model = s.model || "qwen4";
+    const selKey = getSelectedGatewayKey();
+    const realKey = (selKey && selKey.secret) || "sk-forge-create-a-key";
+    const maskedKey = (selKey && selKey.prefix) || realKey;
+    const displayKey = state.showSnippetKey ? realKey : maskedKey;
+
+    if ($("apiBaseUrl")) setText($("apiBaseUrl"), base);
+    if ($("apiModelId")) setText($("apiModelId"), model);
+    if ($("apiKeyVal")) setText($("apiKeyVal"), displayKey);
+    renderSnippet(base, model, displayKey, realKey);
+  }
+
+  function renderGatewayView() {
+    const gw = state.gateway;
+    if (!gw) return;
+    const tun = gw.tunnel || { state: "stopped", mode: gw.tunnelMode || "quick" };
+    const isOnline = tun.state === "online";
+    const isBusy = tun.state === "downloading" || tun.state === "starting";
+
+    if ($("gwPortPill")) setText($("gwPortPill"), `Gateway :${gw.port || 9940}`);
+
+    const hero = $("gwHero");
+    const pill = $("gwHeroPill");
+    if (hero) hero.classList.toggle("live", isOnline || !!gw.bindLan);
+    if (isOnline) {
+      setText($("gwHeroTitle"), "Worldwide Personal AI Cloud is Live");
+      pill.textContent = "● Worldwide HTTPS Live";
+      pill.className = "pill live";
+      setText($("gwHeroSub"), "Encrypted HTTPS tunnel active — reach your PC's GPU from any phone, laptop, or app worldwide with your API key.");
+    } else if (gw.bindLan) {
+      setText($("gwHeroTitle"), "Home Wi-Fi / LAN & Mesh Gateway Live");
+      pill.textContent = toArr(gw.tailscaleUrls).length > 0 ? "● LAN + Tailscale Live" : "● Wi-Fi / LAN Live";
+      pill.className = "pill fit-gpu";
+      setText($("gwHeroSub"), "Authenticated API & Pocket Cloud Chat are open to your local Wi-Fi / Tailscale devices. Click Go Live Anywhere for worldwide 5G access.");
+    } else {
+      setText($("gwHeroTitle"), "Personal API Gateway Ready");
+      pill.textContent = gw.listening ? "● Local Ready" : "Offline";
+      pill.className = "pill " + (gw.listening ? "fit-hybrid" : "partial");
+      setText($("gwHeroSub"), "Studio admin stays locked to this PC. Click Go Live Anywhere for a free instant HTTPS URL — zero router setup required.");
+    }
+
+    const btnTun = $("btnToggleTunnel");
+    if (btnTun) {
+      if (isOnline || isBusy) {
+        btnTun.className = "btn btn-primary stop";
+        btnTun.textContent = isBusy ? "■ Cancel Tunnel" : "■ Stop Public Tunnel";
+      } else {
+        btnTun.className = "btn btn-primary";
+        btnTun.textContent = "🌍 Go Live Anywhere (HTTPS)";
+      }
+    }
+
+    const prog = $("gwTunnelProg");
+    if (prog) {
+      prog.classList.toggle("hidden", !isBusy);
+      if (isBusy) {
+        setText($("gwTunnelStage"), tun.stage || "Connecting to Cloudflare global edge…");
+        setText($("gwTunnelPct"), tun.downloadPct > 0 && tun.state === "downloading" ? `${Math.round(tun.downloadPct)}%` : "");
+        $("gwTunnelBar").style.width = tun.state === "downloading"
+          ? `${Math.max(5, Math.min(100, tun.downloadPct || 8))}%`
+          : "68%";
+      }
+    }
+
+    const errBox = $("gwTunnelErr");
+    if (errBox) {
+      const errMsg = tun.error || gw.listenError || "";
+      errBox.classList.toggle("hidden", !errMsg);
+      if (errMsg) setText(errBox, errMsg);
+    }
+
+    if ($("chkGwLan")) $("chkGwLan").checked = !!gw.bindLan;
+    if ($("chkGwAutoWake")) $("chkGwAutoWake").checked = !!gw.autoWakeServer;
+    if ($("chkGwPreventSleep")) $("chkGwPreventSleep").checked = !!gw.preventSleep;
+    if ($("selGwRpm")) $("selGwRpm").value = String(gw.rateLimitRpm != null ? gw.rateLimitRpm : 60);
+    if ($("selGwTunnelMode")) $("selGwTunnelMode").value = gw.tunnelMode || "quick";
+    if ($("gwTunnelModePill")) setText($("gwTunnelModePill"), gw.tunnelMode === "token" ? "Custom Domain" : "Quick Tunnel");
+    if ($("gwTokenFields")) $("gwTokenFields").classList.toggle("hidden", (gw.tunnelMode || "quick") !== "token");
+    if ($("inpGwPort") && document.activeElement !== $("inpGwPort")) $("inpGwPort").value = String(gw.port || 9940);
+    if ($("inpGwHostname") && document.activeElement !== $("inpGwHostname")) $("inpGwHostname").value = gw.customHostname || "";
+    if ($("chkGwAutoTunnel")) $("chkGwAutoTunnel").checked = !!gw.autoTunnel;
+    if ($("lblGwTokenSaved")) {
+      setText($("lblGwTokenSaved"), gw.hasTunnelToken ? `Saved (${gw.tunnelTokenMasked || "configured"})` : "Not saved yet");
+    }
+
+    // Render Live Access Endpoints
+    const epList = $("gwEndpointsList");
+    if (epList) {
+      epList.innerHTML = "";
+      const addEpRow = (opts) => {
+        const row = document.createElement("div");
+        row.className = "gw-ep-row" + (opts.live ? " live" : "");
+        row.innerHTML = `
+          <div class="gw-ep-info">
+            <div class="gw-ep-top">
+              <span>${escHtml(opts.label)}</span>
+              <span class="pill ${opts.badgeCls || "quant"}">${escHtml(opts.badge)}</span>
+            </div>
+            ${opts.url ? `<div class="gw-ep-url" title="${escHtml(opts.url)}">${escHtml(opts.url)}</div>` : `<div class="gw-ep-hint">${escHtml(opts.hint || "")}</div>`}
+          </div>
+          <div class="gw-ep-actions">
+            ${opts.qrOrigin ? `<button type="button" class="mini-btn btn-ep-qr">📱 QR</button>` : ""}
+            ${opts.chatOrigin ? `<button type="button" class="mini-btn btn-ep-open" title="Open Pocket Cloud Chat">Chat ↗</button>` : ""}
+            ${opts.copyVal ? `<button type="button" class="mini-btn btn-ep-copy">Copy</button>` : ""}
+          </div>
+        `;
+        if (opts.copyVal) {
+          row.querySelector(".btn-ep-copy").onclick = () => copyText(opts.copyVal, `${opts.label} copied`);
+        }
+        if (opts.qrOrigin) {
+          row.querySelector(".btn-ep-qr").onclick = () => openQrModal(opts.qrOrigin, opts.label, getSelectedGatewayKey());
+        }
+        if (opts.chatOrigin) {
+          row.querySelector(".btn-ep-open").onclick = () => {
+            const k = getSelectedGatewayKey();
+            const target = k ? `${opts.chatOrigin}/#key=${encodeURIComponent(k.secret)}` : `${opts.chatOrigin}/`;
+            window.open(target, "_blank", "noopener");
+          };
+        }
+        epList.appendChild(row);
+      };
+
+      if (isOnline && tun.publicUrl) {
+        const pub = tun.publicUrl.replace(/\/+$/, "");
+        addEpRow({
+          label: "Worldwide HTTPS Tunnel",
+          badge: "Anywhere · 5G / Cloud",
+          badgeCls: "live",
+          url: `${pub}/v1`,
+          copyVal: `${pub}/v1`,
+          qrOrigin: pub,
+          chatOrigin: pub,
+          live: true
+        });
+      } else {
+        addEpRow({
+          label: "Worldwide HTTPS Tunnel",
+          badge: isBusy ? "Connecting…" : "Off",
+          badgeCls: isBusy ? "partial" : "quant",
+          hint: "Click 'Go Live Anywhere (HTTPS)' above for an instant free encrypted URL — works on 5G & remote laptops."
+        });
+      }
+
+      toArr(gw.tailscaleUrls).forEach((u) => {
+        addEpRow({
+          label: "Tailscale Private Mesh VPN",
+          badge: gw.bindLan ? "● Active" : "Enable Wi-Fi / LAN",
+          badgeCls: gw.bindLan ? "fit-gpu" : "partial",
+          url: `${u}/v1`,
+          copyVal: `${u}/v1`,
+          qrOrigin: gw.bindLan ? u : "",
+          chatOrigin: gw.bindLan ? u : "",
+          live: !!gw.bindLan
+        });
+      });
+
+      const lans = toArr(gw.lanUrls);
+      if (lans.length > 0) {
+        const u = lans[0];
+        addEpRow({
+          label: "Home / Office Wi-Fi (LAN)",
+          badge: gw.bindLan ? "● Active" : "Enable Toggle Above",
+          badgeCls: gw.bindLan ? "fit-gpu" : "quant",
+          url: `${u}/v1`,
+          copyVal: `${u}/v1`,
+          qrOrigin: gw.bindLan ? u : "",
+          chatOrigin: gw.bindLan ? u : "",
+          live: !!gw.bindLan
+        });
+      }
+
+      const loc = gw.localUrl || `http://127.0.0.1:${gw.port || 9940}`;
+      addEpRow({
+        label: "Local Authenticated Gateway",
+        badge: "This PC · API Key",
+        badgeCls: "fit-hybrid",
+        url: `${loc}/v1`,
+        copyVal: `${loc}/v1`,
+        qrOrigin: loc,
+        chatOrigin: loc
+      });
+
+      const rawPort = (state.status && state.status.port) || 9931;
+      addEpRow({
+        label: "Direct Local llama-server",
+        badge: "This PC · No Auth",
+        badgeCls: "quant",
+        url: `http://127.0.0.1:${rawPort}/v1`,
+        copyVal: `http://127.0.0.1:${rawPort}/v1`
+      });
+    }
+
+    // Render API Key Vault
+    const keysBox = $("gwKeysList");
+    const keys = toArr(gw.keys);
+    let totalReqs = 0;
+    let totalToks = 0;
+    if (keysBox) {
+      keysBox.innerHTML = "";
+      if (keys.length === 0) {
+        keysBox.innerHTML = `<div class="log-empty">No active API keys. Create one above to authenticate remote apps &amp; phones.</div>`;
+      }
+      keys.forEach((k) => {
+        totalReqs += Number(k.totalRequests || 0);
+        totalToks += Number(k.promptTokens || 0) + Number(k.completionTokens || 0);
+        const sel = k.id === state.selectedKeyId;
+        const row = document.createElement("div");
+        row.className = "gw-key-row" + (sel ? " selected" : "");
+        const kTok = Number(k.promptTokens || 0) + Number(k.completionTokens || 0);
+        row.innerHTML = `
+          <div class="gw-key-info">
+            <div class="gw-key-head">
+              <span>${escHtml(k.name)}</span>
+              ${sel ? `<span class="pill fit-gpu">Active in Snippets</span>` : ""}
+              <span class="pill quant">${escHtml(k.prefix)}</span>
+            </div>
+            <div class="gw-key-meta">
+              <span>${fmtInt(k.totalRequests || 0)} reqs</span>
+              <span>${fmtCompact(kTok)} tok</span>
+              ${k.lastClientIP ? `<span>Last IP: ${escHtml(k.lastClientIP)}</span>` : "<span>Unused yet</span>"}
+            </div>
+          </div>
+          <div class="gw-key-actions">
+            <button type="button" class="mini-btn btn-k-copy">Copy Key</button>
+            <button type="button" class="mini-btn btn-k-qr" title="Show phone QR code paired with this key">📱 QR</button>
+            <button type="button" class="mini-btn danger btn-k-rev">Revoke</button>
+          </div>
+        `;
+        row.onclick = (e) => {
+          if (e.target.closest("button")) return;
+          state.selectedKeyId = k.id;
+          renderGatewayView();
+        };
+        row.querySelector(".btn-k-copy").onclick = () => copyText(k.secret, `API key "${k.name}" copied`);
+        row.querySelector(".btn-k-qr").onclick = () => openQrModal(getActiveGatewayOrigin(), getActiveGatewayScopeLabel(), k);
+        row.querySelector(".btn-k-rev").onclick = () => revokeGatewayKey(k.id, k.name);
+        keysBox.appendChild(row);
+      });
+    }
+
+    if ($("gwTrafficTotals")) {
+      setText($("gwTrafficTotals"), `${fmtInt(totalReqs)} reqs · ${fmtCompact(totalToks)} tok`);
+    }
+
+    // Render Live Gateway Traffic Feed
+    const trBox = $("gwTrafficList");
+    const recs = toArr(gw.recentRequests);
+    if (trBox) {
+      if (recs.length === 0) {
+        trBox.innerHTML = `<div class="log-empty">No remote requests yet. Copy a snippet above or scan the QR code on your phone to test!</div>`;
+      } else {
+        trBox.innerHTML = recs.map((r) => {
+          const ok = r.status >= 200 && r.status < 400;
+          return `
+            <div class="gw-tr-row">
+              <span>${escHtml(r.timestamp)}</span>
+              <span class="gw-tr-path" title="${escHtml(r.keyName)} · ${escHtml(r.clientIP)}">${escHtml(r.method)} ${escHtml(r.path)} <span class="gw-tr-key">· ${escHtml(r.keyName)}</span></span>
+              <span class="${ok ? "gw-tr-ok" : "gw-tr-err"}">${r.status}</span>
+              <span>${r.tokens ? fmtCompact(r.tokens) + " tok · " : ""}${r.durationMs}ms</span>
+            </div>
+          `;
+        }).join("");
+      }
+    }
+
+    renderGatewaySnippets();
+  }
+
+  function getActiveGatewayScopeLabel() {
+    const gw = state.gateway;
+    if (gw && gw.tunnel && gw.tunnel.state === "online") return "Worldwide HTTPS";
+    if (gw && gw.bindLan && toArr(gw.tailscaleUrls).length > 0) return "Tailscale Mesh VPN";
+    if (gw && gw.bindLan && toArr(gw.lanUrls).length > 0) return "Home Wi-Fi / LAN";
+    return "Local PC Preview";
+  }
+
+  async function updateGatewayConfig(patch, okMsg) {
+    try {
+      const r = await apiFetch("/api/gateway/config", {
+        method: "POST",
+        headers: { "Content-Type": "application/json; charset=utf-8" },
+        body: JSON.stringify(patch)
+      }, true);
+      const j = await r.json();
+      if (j.status) state.gateway = j.status;
+      renderGatewayView();
+      if (!j.ok) toast(j.error || "Could not update gateway settings");
+      else if (okMsg) toast(okMsg);
+      await pollStatus();
+    } catch {
+      toast("Gateway update request failed");
+    }
+  }
+
+  async function toggleGatewayTunnel() {
+    const gw = state.gateway;
+    const tun = (gw && gw.tunnel) || {};
+    const stop = tun.state === "online" || tun.state === "starting" || tun.state === "downloading";
+    const btn = $("btnToggleTunnel");
+    if (btn) btn.disabled = true;
+    try {
+      const r = await apiFetch("/api/gateway/tunnel", {
+        method: "POST",
+        headers: { "Content-Type": "application/json; charset=utf-8" },
+        body: JSON.stringify({ action: stop ? "stop" : "start" })
+      }, true);
+      const j = await r.json();
+      if (j.status) state.gateway = j.status;
+      renderGatewayView();
+      if (!j.ok) toast(j.error || "Tunnel action failed");
+      else toast(stop ? "Public HTTPS tunnel stopped" : "Launching encrypted Cloudflare HTTPS tunnel…");
+      await pollStatus();
+    } catch {
+      toast("Could not reach ForgeLlama service");
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  async function createGatewayKey(name) {
+    try {
+      const r = await apiFetch("/api/gateway/keys", {
+        method: "POST",
+        headers: { "Content-Type": "application/json; charset=utf-8" },
+        body: JSON.stringify({ action: "create", name: name || "Personal API Key" })
+      }, true);
+      const j = await r.json();
+      if (!j.ok) { toast(j.error || "Could not create API key"); return; }
+      if (j.status) state.gateway = j.status;
+      if (j.key && j.key.id) state.selectedKeyId = j.key.id;
+      if ($("inpNewKeyName")) $("inpNewKeyName").value = "";
+      renderGatewayView();
+      if (j.key && j.key.secret) {
+        copyText(j.key.secret, `Created "${j.key.name}" — key copied to clipboard!`);
+      } else {
+        toast("API key created");
+      }
+    } catch {
+      toast("Failed to create API key");
+    }
+  }
+
+  async function revokeGatewayKey(id, name) {
+    if (!window.confirm(`Revoke API key "${name}"? Any phone or app using this key will immediately lose access.`)) return;
+    try {
+      const r = await apiFetch("/api/gateway/keys", {
+        method: "POST",
+        headers: { "Content-Type": "application/json; charset=utf-8" },
+        body: JSON.stringify({ action: "revoke", id })
+      }, true);
+      const j = await r.json();
+      if (j.status) state.gateway = j.status;
+      const keys = toArr(state.gateway && state.gateway.keys);
+      if (!keys.some((k) => k.id === state.selectedKeyId)) {
+        state.selectedKeyId = (keys[0] && keys[0].id) || null;
+      }
+      renderGatewayView();
+      toast(`Revoked API key "${name}"`);
+    } catch {
+      toast("Failed to revoke API key");
+    }
+  }
+
+  async function openQrModal(origin, scopeLabel, keyObj) {
+    const cleanOrigin = (origin || getActiveGatewayOrigin()).replace(/\/+$/, "");
+    const k = keyObj || getSelectedGatewayKey();
+    const pairUrl = k ? `${cleanOrigin}/#key=${encodeURIComponent(k.secret)}` : `${cleanOrigin}/`;
+    state.qrPairingUrl = pairUrl;
+
+    if ($("qrScopeBadge")) setText($("qrScopeBadge"), scopeLabel || getActiveGatewayScopeLabel());
+    if ($("qrKeyBadge")) setText($("qrKeyBadge"), k ? `Key: ${k.name}` : "Manual Key Entry");
+    if ($("qrUrlText")) setText($("qrUrlText"), `${cleanOrigin}/#key=${k ? k.prefix : "..."}`);
+    if ($("qrSvgWrap")) $("qrSvgWrap").textContent = "Generating QR code…";
+    $("qrModal").classList.remove("hidden");
+
+    try {
+      const r = await apiFetch(`/api/gateway/qr?text=${encodeURIComponent(pairUrl)}`, { cache: "no-store" }, false);
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      const svg = await r.text();
+      if ($("qrSvgWrap")) $("qrSvgWrap").innerHTML = svg;
+    } catch {
+      if ($("qrSvgWrap")) $("qrSvgWrap").textContent = "Could not render QR code";
+    }
   }
 
   /* ---------- View Navigation ---------- */
@@ -2448,6 +2918,7 @@ console.log(response.choices[0].message.content);`;
     if (view === "advisor") loadAdvisor();
     if (view === "local") loadLocalModels();
     if (view === "engine") loadEngineStatus();
+    if (view === "api") loadGatewayStatus();
     if (view === "config" && $("cfgFlags") && $("cfgFlags").value) syncControlsFromFlags($("cfgFlags").value);
     if (view === "hub") {
       pollDownloads();
@@ -2617,6 +3088,8 @@ console.log(response.choices[0].message.content);`;
       { title: running ? "Stop AI Server" : "Start AI Server", sub: running ? `Stop active model (${s.model || "llama-server"})` : "Launch active model preset into GPU memory", cat: "Server", kbd: "L", run: () => togglePower() },
       { title: "Restart AI Server", sub: "Reload llama-server with current tuning flags", cat: "Server", kbd: "R", run: () => restartServer() },
       { title: "Run Speed Check Prompt", sub: "Stream a live tok/s benchmark in Chat & Studio", cat: "Chat", run: () => { switchView("overview"); runBenchPrompt(BENCH_PROMPTS.speed); } },
+      { title: (state.gateway && state.gateway.tunnel && state.gateway.tunnel.state === "online") ? "Stop Worldwide HTTPS Tunnel" : "Go Live Anywhere: Start HTTPS Tunnel", sub: "Expose authenticated /v1 API & Mobile Chat worldwide via Cloudflare Tunnel", cat: "Cloud", run: () => { switchView("api"); toggleGatewayTunnel(); } },
+      { title: "Pair Phone / Tablet (QR Code)", sub: "Open instant mobile Pocket Cloud Chat pairing QR code", cat: "Cloud", run: () => { switchView("api"); openQrModal(getActiveGatewayOrigin(), getActiveGatewayScopeLabel(), getSelectedGatewayKey()); } },
       { title: "Copy OpenAI API Endpoint", sub: $("endpointText").dataset.full || "http://127.0.0.1:9931/v1", cat: "API", kbd: "C", run: () => copyText($("endpointText").dataset.full || "http://127.0.0.1:9931/v1", "API endpoint copied") },
       { title: "Re-check Engine & GPU Runtime Doctor", sub: "Verify llama.cpp, CUDA/cudart, Adreno OpenCL, Metal or Vulkan libraries", cat: "Engine", run: () => { switchView("engine"); loadEngineStatus(); toast("Runtime health refreshed"); } },
       { title: "Open Models Storage Folder", sub: (state.config && state.config.modelDir) || "Open local GGUF folder", cat: "Files", run: () => apiFetch("/api/open-folder", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ target: "models" }) }, true).catch(() => {}) }
@@ -2646,7 +3119,7 @@ console.log(response.choices[0].message.content);`;
       ["local", "Go to My Installed Models", "Launch or delete local GGUF models on disk", "4"],
       ["engine", "Go to Engine & Runtime Manager", "Install/update llama.cpp + CUDA/Adreno/Metal/Vulkan stacks", "5"],
       ["config", "Go to Tuning & Flags", "Adjust context length, KV compression, GPU layers & profiles", "6"],
-      ["api", "Go to API & Connect Apps", "Copy OpenAI-compatible snippets for Cursor, Cline & Python", "7"],
+      ["api", "Go to Cloud & API Gateway", "Self-host your private HTTPS API, API keys, QR mobile chat & SDK snippets", "7"],
       ["console", "Go to Server Logs", "Inspect live llama-server diagnostic output", "8"]
     ].forEach(([view, title, sub, kbd]) => {
       items.push({ title, sub, cat: "View", kbd, run: () => switchView(view) });
@@ -2777,13 +3250,48 @@ console.log(response.choices[0].message.content);`;
   $("btnSaveConfig").onclick = () => saveConfig(false);
   $("btnSaveRestart").onclick = () => saveConfig(true);
 
-  // API & Connect wiring
-  document.querySelectorAll("[data-copy-target]").forEach((btn) => {
-    btn.onclick = () => {
-      const target = $(btn.dataset.copyTarget);
-      if (target) copyText(target.textContent, "Copied to clipboard");
+  // Personal AI Cloud & API Gateway wiring
+  if ($("btnRefreshGw")) $("btnRefreshGw").onclick = async () => { await loadGatewayStatus(); toast("Gateway status refreshed"); };
+  if ($("btnToggleTunnel")) $("btnToggleTunnel").onclick = toggleGatewayTunnel;
+  if ($("btnCopyActiveBase")) $("btnCopyActiveBase").onclick = () => copyText($("apiBaseUrl").textContent, "Active /v1 base URL copied");
+  if ($("btnPairPhoneHero")) $("btnPairPhoneHero").onclick = () => openQrModal(getActiveGatewayOrigin(), getActiveGatewayScopeLabel(), getSelectedGatewayKey());
+
+  if ($("chkGwLan")) $("chkGwLan").onchange = (e) => updateGatewayConfig({ bindLan: !!e.target.checked }, e.target.checked ? "Wi-Fi / LAN Gateway enabled on 0.0.0.0" : "Gateway bound to localhost only");
+  if ($("chkGwAutoWake")) $("chkGwAutoWake").onchange = (e) => updateGatewayConfig({ autoWakeServer: !!e.target.checked }, e.target.checked ? "Auto-Wake AI on incoming request enabled" : "Auto-Wake AI disabled");
+  if ($("chkGwPreventSleep")) $("chkGwPreventSleep").onchange = (e) => updateGatewayConfig({ preventSleep: !!e.target.checked }, e.target.checked ? "PC sleep prevention enabled while hosting" : "PC sleep prevention disabled");
+  if ($("selGwRpm")) $("selGwRpm").onchange = (e) => updateGatewayConfig({ rateLimitRpm: parseInt(e.target.value, 10) || 0 }, "API key rate limit updated");
+
+  if ($("selGwTunnelMode")) {
+    $("selGwTunnelMode").onchange = (e) => {
+      if ($("gwTokenFields")) $("gwTokenFields").classList.toggle("hidden", e.target.value !== "token");
     };
-  });
+  }
+  if ($("btnSaveGwTunnel")) {
+    $("btnSaveGwTunnel").onclick = () => {
+      const patch = {
+        tunnelMode: $("selGwTunnelMode").value,
+        port: parseInt($("inpGwPort").value, 10) || 9940,
+        customHostname: $("inpGwHostname").value.trim(),
+        autoTunnel: !!$("chkGwAutoTunnel").checked
+      };
+      const tokVal = $("inpGwToken").value.trim();
+      if (tokVal) patch.tunnelToken = tokVal;
+      $("inpGwToken").value = "";
+      updateGatewayConfig(patch, "Tunnel & domain settings saved");
+    };
+  }
+  if ($("gwKeyForm")) {
+    $("gwKeyForm").onsubmit = (e) => {
+      e.preventDefault();
+      createGatewayKey($("inpNewKeyName").value.trim());
+    };
+  }
+  if ($("chkShowSnippetKey")) {
+    $("chkShowSnippetKey").onchange = (e) => {
+      state.showSnippetKey = !!e.target.checked;
+      renderGatewaySnippets();
+    };
+  }
   $("snippetTabs").querySelectorAll(".seg").forEach((btn) => {
     btn.onclick = () => {
       state.snippetLang = btn.dataset.lang;
@@ -2791,7 +3299,16 @@ console.log(response.choices[0].message.content);`;
       updateApiTab(state.status);
     };
   });
-  $("btnCopySnippet").onclick = () => copyText($("snippetCode").textContent, "Snippet copied");
+  $("btnCopySnippet").onclick = () => {
+    const pre = $("snippetCode");
+    copyText((pre && pre.dataset.copyFull) || (pre && pre.textContent) || "", "Working snippet copied (with API key)");
+  };
+
+  // QR Modal wiring
+  if ($("btnCloseQr")) $("btnCloseQr").onclick = () => $("qrModal").classList.add("hidden");
+  if ($("qrModal")) $("qrModal").onclick = (e) => { if (e.target.id === "qrModal") $("qrModal").classList.add("hidden"); };
+  if ($("btnCopyQrLink")) $("btnCopyQrLink").onclick = () => copyText(state.qrPairingUrl, "Instant phone pairing link copied");
+  if ($("btnOpenRemoteChat")) $("btnOpenRemoteChat").onclick = () => { if (state.qrPairingUrl) window.open(state.qrPairingUrl, "_blank", "noopener"); };
 
   // Keyboard shortcuts
   const VIEW_KEYS = ["overview", "advisor", "hub", "local", "engine", "config", "api", "console"];
@@ -2809,6 +3326,7 @@ console.log(response.choices[0].message.content);`;
       $("helpModal").classList.add("hidden");
       $("deleteModal").classList.add("hidden");
       $("tokenModal").classList.add("hidden");
+      if ($("qrModal")) $("qrModal").classList.add("hidden");
       return;
     }
     if (state.cmdOpen) return;
@@ -2841,6 +3359,7 @@ console.log(response.choices[0].message.content);`;
     loadAdvisor();
     loadEngineStatus();
     loadLocalModels();
+    loadGatewayStatus();
     pollDownloads();
     loadTokenStatus();
   });
@@ -2853,5 +3372,7 @@ console.log(response.choices[0].message.content);`;
     const hasActive = state.downloads.some((d) => d.status === "downloading" || d.status === "queued");
     if (hasActive || state.activeView === "hub") pollDownloads();
     if (state.status && state.status.engine && state.status.engine.installing) loadEngineStatus();
-  }, 1200);
+    const gwTunState = state.gateway && state.gateway.tunnel && state.gateway.tunnel.state;
+    if (state.activeView === "api" || gwTunState === "downloading" || gwTunState === "starting") loadGatewayStatus();
+  }, 1500);
 })();

@@ -1,10 +1,12 @@
 # Local runtime state & secrets (NEVER commit!)
 config.json
+gateway.json
 install-defaults.json
 /logs/
 /app-profile/
 /window-profile/
 /engine/
+/tunnel/
 /dist/
 *.gguf
 *.part

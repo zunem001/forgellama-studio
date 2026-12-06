@@ -87,9 +87,10 @@
         </button>
 
         <div class="sb-section">Developer</div>
-        <button class="nav-item" data-view="api" role="tab" aria-selected="false" title="Connect Coding Tools & Apps (7)">
-          <svg viewBox="0 0 24 24"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
-          <span>API &amp; Connect</span>
+        <button class="nav-item" data-view="api" role="tab" aria-selected="false" title="Self-Hosted Personal AI Cloud, Remote API Keys & Tunnel (7)">
+          <svg viewBox="0 0 24 24"><path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z"/></svg>
+          <span>Cloud &amp; API</span>
+          <span class="nav-dot hidden" id="dotCloudLive"></span>
         </button>
         <button class="nav-item" data-view="console" role="tab" aria-selected="false" title="Live llama-server Output Logs (8)">
           <svg viewBox="0 0 24 24"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
@@ -729,57 +730,177 @@
           </div>
         </div>
 
-        <!-- VIEW 7: API & App Integrations -->
+        <!-- VIEW 7: Personal AI Cloud & Authenticated API Gateway -->
         <div class="view-pane" id="view-api">
           <div class="view-head">
             <div class="vh-left">
-              <h2>API &amp; Connect Apps</h2>
-              <span class="vh-desc">Connect Cursor, Cline, Continue, Open WebUI, or your own Python/Node apps to your local AI server for free</span>
+              <h2>Personal AI Cloud &amp; API Gateway</h2>
+              <span class="vh-desc">Host your own private OpenAI &amp; Anthropic API + Mobile Chat — use your PC's GPU from anywhere with API keys &amp; zero port-forwarding</span>
+            </div>
+            <div class="vh-actions">
+              <span class="pill quant" id="gwPortPill">Gateway :9940</span>
+              <button class="mini-btn" id="btnRefreshGw">Refresh</button>
             </div>
           </div>
+
           <div class="api-layout">
-            <div class="api-cards">
-              <div class="api-card">
-                <div class="ac-k">OpenAI Base URL</div>
-                <div class="ac-row">
-                  <code id="apiBaseUrl">http://127.0.0.1:9931/v1</code>
-                  <button class="mini-btn" data-copy-target="apiBaseUrl">Copy</button>
+            <!-- Hero Cloud Hosting Control Center -->
+            <div class="gw-hero" id="gwHero">
+              <div class="gw-hero-top">
+                <div class="gw-hero-left">
+                  <div class="adv-tier-row">
+                    <span class="adv-tier" id="gwHeroTitle">Personal API Gateway Ready</span>
+                    <span class="pill fit-gpu" id="gwHeroPill">Local Ready</span>
+                  </div>
+                  <div class="adv-summary" id="gwHeroSub">Studio admin stays locked to this PC. Only authenticated <code>/v1</code> inference routes &amp; Pocket Cloud Chat are exposed.</div>
+                  <div class="gw-active-bar">
+                    <span class="gw-ab-lbl">Active Base URL</span>
+                    <code id="apiBaseUrl">http://127.0.0.1:9940/v1</code>
+                    <button class="mini-btn" id="btnCopyActiveBase" type="button">Copy /v1</button>
+                    <button class="mini-btn accent" id="btnPairPhoneHero" type="button">📱 Pair Phone (QR)</button>
+                  </div>
+                </div>
+                <div class="gw-hero-right">
+                  <button class="btn btn-primary" id="btnToggleTunnel" type="button">🌍 Go Live Anywhere (HTTPS)</button>
                 </div>
               </div>
-              <div class="api-card">
-                <div class="ac-k">Chat Completions Endpoint</div>
-                <div class="ac-row">
-                  <code id="apiChatUrl">http://127.0.0.1:9931/v1/chat/completions</code>
-                  <button class="mini-btn" data-copy-target="apiChatUrl">Copy</button>
+
+              <div class="gw-tunnel-prog hidden" id="gwTunnelProg">
+                <div class="gw-tp-head">
+                  <span id="gwTunnelStage">Connecting to Cloudflare global edge…</span>
+                  <span class="mono" id="gwTunnelPct"></span>
                 </div>
+                <div class="dl-bar"><i id="gwTunnelBar" style="width:12%"></i></div>
               </div>
-              <div class="api-card">
-                <div class="ac-k">Active Model Name</div>
-                <div class="ac-row">
-                  <code id="apiModelId">model</code>
-                  <button class="mini-btn" data-copy-target="apiModelId">Copy</button>
-                </div>
-              </div>
-              <div class="api-card">
-                <div class="ac-k">API Key (Any placeholder works locally)</div>
-                <div class="ac-row">
-                  <code id="apiKeyVal">sk-local</code>
-                  <button class="mini-btn" data-copy-target="apiKeyVal">Copy</button>
-                </div>
+              <div class="gw-tunnel-err hidden" id="gwTunnelErr"></div>
+
+              <div class="gw-toggles-row">
+                <label class="gw-toggle" title="Bind Gateway to 0.0.0.0 so devices on your Wi-Fi or Tailscale VPN can connect">
+                  <input type="checkbox" id="chkGwLan">
+                  <span><strong>📶 Wi-Fi / LAN Access</strong> <small>Phones &amp; laptops on local network</small></span>
+                </label>
+                <label class="gw-toggle" title="Automatically launch llama-server when an authenticated API call arrives while on standby">
+                  <input type="checkbox" id="chkGwAutoWake" checked>
+                  <span><strong>⚡ Auto-Wake AI</strong> <small>Starts GPU server on incoming request</small></span>
+                </label>
+                <label class="gw-toggle" title="Keep PC awake while Tunnel or LAN hosting is active (display can still sleep)">
+                  <input type="checkbox" id="chkGwPreventSleep" checked>
+                  <span><strong>☕ Keep PC Awake</strong> <small>Prevents sleep while hosting</small></span>
+                </label>
               </div>
             </div>
 
-            <div class="snippet-box">
-              <div class="snippet-head">
-                <div class="seg-group" id="snippetTabs">
-                  <button class="seg active" data-lang="curl">cURL</button>
-                  <button class="seg" data-lang="python">Python (OpenAI SDK)</button>
-                  <button class="seg" data-lang="node">TypeScript / Node</button>
-                  <button class="seg" data-lang="ide">IDE / Agent Config</button>
+            <!-- 2-Column Gateway Workspace -->
+            <div class="gw-grid">
+              <!-- Left Column: Endpoints + API Key Vault -->
+              <div class="gw-col">
+                <div class="gw-card">
+                  <div class="gw-card-head">
+                    <div>
+                      <div class="gw-card-title">Live Access Endpoints</div>
+                      <div class="gw-card-sub">Every way to reach your PC's AI right now</div>
+                    </div>
+                  </div>
+                  <div class="gw-ep-list" id="gwEndpointsList"></div>
+
+                  <details class="eng-alt-details gw-custom-details" id="gwCustomDetails">
+                    <summary>
+                      <span class="eng-alt-summary-left"><span class="eng-alt-chevron">▸</span> Permanent Custom Domain &amp; Tunnel Settings (Optional)</span>
+                      <span class="pill quant" id="gwTunnelModePill">Quick Tunnel</span>
+                    </summary>
+                    <div class="gw-custom-body">
+                      <div class="gw-form-row">
+                        <div class="tuner-field">
+                          <label for="selGwTunnelMode">Tunnel Mode</label>
+                          <select id="selGwTunnelMode">
+                            <option value="quick">Instant Quick Tunnel (Free, Zero Account)</option>
+                            <option value="token">Permanent Custom Domain (Cloudflare Token)</option>
+                          </select>
+                        </div>
+                        <div class="tuner-field">
+                          <label for="inpGwPort">Gateway Port</label>
+                          <input id="inpGwPort" type="number" min="1024" max="65535" value="9940">
+                        </div>
+                      </div>
+                      <div class="gw-token-fields hidden" id="gwTokenFields">
+                        <div class="tuner-field full">
+                          <label for="inpGwToken">Cloudflare Tunnel Token <span class="label-note" id="lblGwTokenSaved"></span></label>
+                          <input id="inpGwToken" type="password" placeholder="Paste eyJ... token (or full cloudflared service install command)" autocomplete="off" spellcheck="false">
+                        </div>
+                        <div class="tuner-field full">
+                          <label for="inpGwHostname">Your Public Domain URL</label>
+                          <input id="inpGwHostname" type="text" placeholder="https://ai.yourdomain.com" spellcheck="false">
+                        </div>
+                      </div>
+                      <div class="gw-custom-foot">
+                        <label class="adv-toggle"><input type="checkbox" id="chkGwAutoTunnel"> <span>Auto-connect HTTPS tunnel when Studio launches</span></label>
+                        <button class="mini-btn accent" id="btnSaveGwTunnel" type="button">Save Settings</button>
+                      </div>
+                    </div>
+                  </details>
                 </div>
-                <button class="mini-btn accent" id="btnCopySnippet">Copy Snippet</button>
+
+                <div class="gw-card">
+                  <div class="gw-card-head">
+                    <div>
+                      <div class="gw-card-title">Personal API Key Vault</div>
+                      <div class="gw-card-sub">Create separate keys per device or app — revoke any key instantly</div>
+                    </div>
+                    <label class="inline-select">
+                      <span>Limit</span>
+                      <select id="selGwRpm" title="Max requests per minute per API key">
+                        <option value="30">30 / min</option>
+                        <option value="60" selected>60 / min</option>
+                        <option value="120">120 / min</option>
+                        <option value="0">Unlimited</option>
+                      </select>
+                    </label>
+                  </div>
+
+                  <form class="gw-key-form" id="gwKeyForm">
+                    <input id="inpNewKeyName" type="text" placeholder="New key name (e.g. My iPhone, Cursor Laptop, Vercel App)…" autocomplete="off">
+                    <button class="btn btn-primary sm" id="btnCreateKey" type="submit">+ Create Key</button>
+                  </form>
+                  <div class="gw-keys-list" id="gwKeysList"></div>
+                </div>
               </div>
-              <pre class="snippet-code" id="snippetCode"></pre>
+
+              <!-- Right Column: Multi-SDK Snippets + Live Traffic Feed -->
+              <div class="gw-col">
+                <div class="snippet-box gw-snippet-box">
+                  <div class="snippet-head">
+                    <div class="seg-group" id="snippetTabs">
+                      <button class="seg active" data-lang="curl">cURL</button>
+                      <button class="seg" data-lang="python">Python</button>
+                      <button class="seg" data-lang="node">TypeScript</button>
+                      <button class="seg" data-lang="anthropic">Claude Code</button>
+                      <button class="seg" data-lang="ide">Cursor / Apps</button>
+                    </div>
+                    <div class="gw-snip-actions">
+                      <label class="adv-toggle" title="Reveal API key inside the preview box"><input type="checkbox" id="chkShowSnippetKey"> <span>Show key</span></label>
+                      <button class="mini-btn accent" id="btnCopySnippet" type="button">Copy Snippet</button>
+                    </div>
+                  </div>
+                  <div class="gw-snip-meta">
+                    <span>Model: <code id="apiModelId">model</code></span>
+                    <span>Key: <code id="apiKeyVal">sk-forge-…</code></span>
+                  </div>
+                  <pre class="snippet-code" id="snippetCode"></pre>
+                </div>
+
+                <div class="gw-card gw-traffic-card">
+                  <div class="gw-card-head">
+                    <div>
+                      <div class="gw-card-title">Live Gateway Activity</div>
+                      <div class="gw-card-sub">Authenticated requests reaching your PC's GPU</div>
+                    </div>
+                    <span class="pill quant" id="gwTrafficTotals">0 reqs · 0 tok</span>
+                  </div>
+                  <div class="gw-traffic-list" id="gwTrafficList">
+                    <div class="log-empty">No remote requests yet. Copy a snippet above or scan the QR code on your phone to test!</div>
+                  </div>
+                </div>
+              </div>
             </div>
           </div>
         </div>
@@ -893,6 +1014,33 @@
       </div>
       <div class="modal-foot">
         Exiting ForgeLlama Studio from the system tray keeps your loaded AI model running safely in the background.
+      </div>
+    </div>
+  </div>
+
+  <!-- Mobile QR Pairing Modal -->
+  <div class="modal-backdrop hidden" id="qrModal">
+    <div class="modal-card wide">
+      <div class="modal-head">
+        <h3>Pair Phone or Tablet (Pocket Cloud Chat)</h3>
+        <button class="icon-btn sm" id="btnCloseQr" aria-label="Close">
+          <svg viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+      <div class="qr-body">
+        <div class="qr-svg-wrap" id="qrSvgWrap">Generating QR code…</div>
+        <div class="qr-info">
+          <div class="qr-target-row">
+            <span class="pill fit-gpu" id="qrScopeBadge">HTTPS Anywhere</span>
+            <span class="pill quant" id="qrKeyBadge">Key</span>
+          </div>
+          <code class="qr-url-preview" id="qrUrlText"></code>
+          <p class="qr-note">Scan with your iPhone or Android camera to open <strong>ForgeLlama Pocket Cloud</strong> already paired with your PC. Your API key travels inside a URL fragment (<code>#key=</code>) so it is saved locally on your phone and never logged by proxy servers.</p>
+        </div>
+      </div>
+      <div class="modal-actions">
+        <button class="btn btn-secondary sm" id="btnCopyQrLink" type="button">Copy Pairing Link</button>
+        <button class="btn btn-primary sm" id="btnOpenRemoteChat" type="button">Open Chat in Browser ↗</button>
       </div>
     </div>
   </div>

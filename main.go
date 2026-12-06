@@ -24,13 +24,15 @@ import (
 	"github.com/zunem001/forgellama-studio/internal/advisor"
 	"github.com/zunem001/forgellama-studio/internal/config"
 	"github.com/zunem001/forgellama-studio/internal/engine"
+	"github.com/zunem001/forgellama-studio/internal/gateway"
 	"github.com/zunem001/forgellama-studio/internal/hf"
 	"github.com/zunem001/forgellama-studio/internal/models"
 	"github.com/zunem001/forgellama-studio/internal/platform"
+	"github.com/zunem001/forgellama-studio/internal/qrcode"
 	"github.com/zunem001/forgellama-studio/internal/telemetry"
 )
 
-const AppVersion = "1.4.0"
+const AppVersion = "1.5.0"
 
 //go:embed ui
 var embeddedUI embed.FS
@@ -47,6 +49,8 @@ type App struct {
 	telemetry    *telemetry.Service
 	downloads    *hf.DownloadManager
 	engineInst   *engine.Installer
+	gateway      *gateway.Manager
+	wakeMu       sync.Mutex
 	tray         platform.TrayController
 	httpServer   *http.Server
 	shutdownCh   chan struct{}
@@ -163,6 +167,28 @@ func main() {
 
 	app.downloads = hf.NewDownloadManager(cfg.HFToken)
 	defer app.downloads.Stop()
+
+	remoteHTML, _ := embeddedUI.ReadFile("ui/remote.html")
+	logoPNG, _ := embeddedUI.ReadFile("ui/assets/forgellama.png")
+	logoICO, _ := embeddedUI.ReadFile("ui/assets/forgellama.ico")
+	app.gateway = gateway.NewManager(dataDir, gateway.Callbacks{
+		ModelInfo:         app.gatewayModelInfo,
+		EnsureServerReady: app.ensureServerReady,
+		OnStateChange: func(preventSleep bool) {
+			platform.SetPreventSleep(preventSleep)
+			if app.telemetry != nil {
+				go app.telemetry.PollOnce()
+			}
+		},
+		RemoteChatHTML: remoteHTML,
+		LogoPNG:        logoPNG,
+		LogoICO:        logoICO,
+	})
+	app.gateway.Start()
+	defer func() {
+		app.gateway.Stop()
+		platform.SetPreventSleep(false)
+	}()
 
 	ln, port, err := bindFreeUIPort(cfg.UIPort)
 	if err != nil {
@@ -848,6 +874,119 @@ func (a *App) registerRoutes(mux *http.ServeMux) {
 		writeJSON(w, 200, map[string]any{"ok": true})
 	})
 
+	mux.HandleFunc("/api/gateway/status", func(w http.ResponseWriter, r *http.Request) {
+		if a.gateway == nil {
+			writeJSON(w, 503, map[string]any{"ok": false, "error": "gateway unavailable"})
+			return
+		}
+		writeJSON(w, 200, a.gateway.GetDetailedStatus())
+	})
+
+	mux.HandleFunc("/api/gateway/config", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "POST" {
+			http.Error(w, "method not allowed", 405)
+			return
+		}
+		if a.gateway == nil {
+			writeJSON(w, 503, map[string]any{"ok": false, "error": "gateway unavailable"})
+			return
+		}
+		var patch gateway.ConfigPatch
+		if err := json.NewDecoder(r.Body).Decode(&patch); err != nil {
+			writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		st, err := a.gateway.UpdateConfig(patch)
+		if err != nil {
+			writeJSON(w, 500, map[string]any{"ok": false, "error": err.Error(), "status": st})
+			return
+		}
+		writeJSON(w, 200, map[string]any{"ok": true, "status": st})
+	})
+
+	mux.HandleFunc("/api/gateway/keys", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "POST" {
+			http.Error(w, "method not allowed", 405)
+			return
+		}
+		if a.gateway == nil {
+			writeJSON(w, 503, map[string]any{"ok": false, "error": "gateway unavailable"})
+			return
+		}
+		var body struct {
+			Action string `json:"action"`
+			Name   string `json:"name"`
+			ID     string `json:"id"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		switch body.Action {
+		case "create":
+			k, err := a.gateway.CreateKey(body.Name)
+			if err != nil {
+				writeJSON(w, 500, map[string]any{"ok": false, "error": err.Error()})
+				return
+			}
+			writeJSON(w, 200, map[string]any{"ok": true, "key": k, "status": a.gateway.GetDetailedStatus()})
+		case "revoke":
+			ok, err := a.gateway.RevokeKey(body.ID)
+			if err != nil {
+				writeJSON(w, 500, map[string]any{"ok": false, "error": err.Error()})
+				return
+			}
+			writeJSON(w, 200, map[string]any{"ok": ok, "status": a.gateway.GetDetailedStatus()})
+		default:
+			writeJSON(w, 400, map[string]any{"ok": false, "error": "unknown key action"})
+		}
+	})
+
+	mux.HandleFunc("/api/gateway/tunnel", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "POST" {
+			http.Error(w, "method not allowed", 405)
+			return
+		}
+		if a.gateway == nil {
+			writeJSON(w, 503, map[string]any{"ok": false, "error": "gateway unavailable"})
+			return
+		}
+		var body struct {
+			Action string `json:"action"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		switch body.Action {
+		case "start":
+			if err := a.gateway.StartTunnel(); err != nil {
+				writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error(), "status": a.gateway.GetDetailedStatus()})
+				return
+			}
+			writeJSON(w, 200, map[string]any{"ok": true, "status": a.gateway.GetDetailedStatus()})
+		case "stop":
+			a.gateway.StopTunnel()
+			writeJSON(w, 200, map[string]any{"ok": true, "status": a.gateway.GetDetailedStatus()})
+		default:
+			writeJSON(w, 400, map[string]any{"ok": false, "error": "unknown tunnel action"})
+		}
+	})
+
+	mux.HandleFunc("/api/gateway/qr", func(w http.ResponseWriter, r *http.Request) {
+		text := strings.TrimSpace(r.URL.Query().Get("text"))
+		if text == "" {
+			http.Error(w, "missing text parameter", 400)
+			return
+		}
+		svg, err := qrcode.RenderSVG(text, 4)
+		if err != nil {
+			http.Error(w, err.Error(), 400)
+			return
+		}
+		w.Header().Set("Content-Type", "image/svg+xml; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(200)
+		_, _ = w.Write([]byte(svg))
+	})
+
 	mux.HandleFunc("/api/open-folder", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != "POST" {
 			http.Error(w, "method not allowed", 405)
@@ -964,6 +1103,75 @@ func (a *App) restartServer() (map[string]any, int) {
 	a.stopServer()
 	time.Sleep(250 * time.Millisecond)
 	return a.startServer()
+}
+
+func (a *App) gatewayModelInfo() gateway.ModelRuntimeInfo {
+	cfg := config.Load(a.dataDir)
+	snap := a.telemetry.GetSnapshot()
+	modelID := snap.Model
+	if modelID == "" {
+		fields := strings.Fields(cfg.Flags)
+		for i := 0; i < len(fields)-1; i++ {
+			if fields[i] == "--alias" || fields[i] == "-a" {
+				modelID = strings.Trim(fields[i+1], `"`)
+				break
+			}
+		}
+	}
+	if modelID == "" {
+		modelID = "local-model"
+	}
+	ready := snap.Status == "ready" || snap.Status == "generating"
+	return gateway.ModelRuntimeInfo{
+		LlamaPort: cfg.ServerPort,
+		ModelID:   modelID,
+		Ready:     ready,
+	}
+}
+
+func (a *App) ensureServerReady(ctx context.Context) error {
+	a.wakeMu.Lock()
+	defer a.wakeMu.Unlock()
+
+	snap := a.telemetry.GetSnapshot()
+	if snap.Status == "ready" || snap.Status == "generating" {
+		return nil
+	}
+	if snap.Status == "stopped" || snap.Status == "error" {
+		res, code := a.startServer()
+		if code >= 400 {
+			if msg, ok := res["error"].(string); ok && msg != "" {
+				return fmt.Errorf("%s", msg)
+			}
+			return fmt.Errorf("failed to start llama-server (HTTP %d)", code)
+		}
+	}
+
+	deadline := time.NewTimer(90 * time.Second)
+	defer deadline.Stop()
+	tick := time.NewTicker(400 * time.Millisecond)
+	defer tick.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-deadline.C:
+			return fmt.Errorf("timed out waiting for llama-server to finish loading")
+		case <-tick.C:
+			a.telemetry.PollOnce()
+			s := a.telemetry.GetSnapshot()
+			if s.Status == "ready" || s.Status == "generating" {
+				return nil
+			}
+			if s.Status == "error" {
+				if s.LastError != "" {
+					return fmt.Errorf("%s", s.LastError)
+				}
+				return fmt.Errorf("llama-server failed to start")
+			}
+		}
+	}
 }
 
 func (a *App) openWindow() {
@@ -1110,6 +1318,10 @@ func (a *App) buildStatusPayload(snap telemetry.Snapshot) map[string]any {
 	}
 	engStatus := a.engineInst.GetStatus(cfg, snap.Specs)
 	modelMaxCtx := resolveActiveModelMaxContext(cfg, snap)
+	var gwSummary any
+	if a.gateway != nil {
+		gwSummary = a.gateway.Summary()
+	}
 	return map[string]any{
 		"version":            AppVersion,
 		"status":             snap.Status,
@@ -1171,6 +1383,7 @@ func (a *App) buildStatusPayload(snap telemetry.Snapshot) map[string]any {
 		"uiPort":             a.uiPort,
 		"downloads":          a.downloads.Summary(),
 		"engine":             engStatus,
+		"gateway":            gwSummary,
 		"history":            snap.History,
 	}
 }

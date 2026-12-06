@@ -1,0 +1,633 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#07090e">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <title>ForgeLlama Pocket Cloud</title>
+  <link rel="icon" href="/assets/forgellama.ico">
+  <link rel="apple-touch-icon" href="/assets/forgellama.png">
+  <style>
+    :root {
+      --bg: #07090e;
+      --surface-1: #0e121b;
+      --surface-2: #151b28;
+      --well: #090c12;
+      --border: rgba(255,255,255,0.085);
+      --border-hi: rgba(255,255,255,0.16);
+      --text: #eef1f7;
+      --text-2: #9ba5b9;
+      --text-3: #647089;
+      --accent: #6366f1;
+      --accent-hi: #818cf8;
+      --ready: #34d399;
+      --cyan: #38bdf8;
+      --warn: #fbbf24;
+      --danger: #f87171;
+      --font: -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Inter", system-ui, sans-serif;
+      --mono: ui-monospace, "SF Mono", "Cascadia Code", "JetBrains Mono", Consolas, monospace;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      height: 100%;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--font);
+      -webkit-font-smoothing: antialiased;
+      overflow: hidden;
+    }
+    body {
+      background-image:
+        radial-gradient(ellipse 80% 45% at 50% -10%, rgba(99,102,241,0.18), transparent 65%),
+        radial-gradient(rgba(255,255,255,0.03) 1px, transparent 1px);
+      background-size: 100% 100%, 24px 24px;
+    }
+    .hidden { display: none !important; }
+
+    /* Auth Lock Screen */
+    .lock-wrap {
+      height: 100%;
+      display: grid;
+      place-items: center;
+      padding: 20px;
+    }
+    .lock-card {
+      width: 100%;
+      max-width: 410px;
+      background: rgba(14, 18, 27, 0.94);
+      border: 1px solid var(--border-hi);
+      border-radius: 18px;
+      padding: 26px 24px;
+      box-shadow: 0 28px 70px rgba(0,0,0,0.65);
+      display: flex;
+      flex-direction: column;
+      gap: 15px;
+    }
+    .brand-row { display: flex; align-items: center; gap: 12px; }
+    .brand-row img { width: 42px; height: 42px; border-radius: 11px; box-shadow: 0 8px 20px rgba(0,0,0,0.5); }
+    .brand-title { font-size: 16px; font-weight: 750; letter-spacing: -0.02em; }
+    .brand-sub { font-size: 12px; color: var(--text-2); margin-top: 2px; }
+    .lock-desc { font-size: 13px; color: var(--text-2); line-height: 1.5; }
+    .lock-form { display: flex; flex-direction: column; gap: 10px; }
+    .lock-input {
+      width: 100%;
+      height: 44px;
+      padding: 0 13px;
+      border-radius: 10px;
+      border: 1px solid var(--border-hi);
+      background: var(--well);
+      color: var(--text);
+      font-family: var(--mono);
+      font-size: 13px;
+      outline: none;
+    }
+    .lock-input:focus { border-color: var(--accent-hi); }
+    .lock-err { font-size: 12px; color: var(--danger); min-height: 16px; }
+    .btn-primary {
+      height: 44px;
+      border-radius: 10px;
+      border: 1px solid rgba(255,255,255,0.14);
+      background: linear-gradient(180deg, #7074ff, #5255e5);
+      color: #fff;
+      font-size: 14px;
+      font-weight: 650;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+    }
+    .btn-primary:disabled { opacity: 0.55; cursor: not-allowed; }
+    .btn-primary.stop { background: linear-gradient(180deg, #e5484d, #c63137); }
+    .lock-foot { font-size: 11.5px; color: var(--text-3); text-align: center; }
+
+    /* Main Pocket Cloud Shell */
+    .app {
+      height: 100%;
+      display: flex;
+      flex-direction: column;
+      max-width: 920px;
+      margin: 0 auto;
+    }
+    .topbar {
+      flex: 0 0 auto;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: max(12px, env(safe-area-inset-top)) 16px 11px;
+      border-bottom: 1px solid var(--border);
+      background: rgba(11, 14, 22, 0.88);
+      backdrop-filter: blur(12px);
+    }
+    .tb-left { display: flex; align-items: center; gap: 10px; min-width: 0; }
+    .tb-left img { width: 30px; height: 30px; border-radius: 8px; flex: 0 0 30px; }
+    .tb-meta { min-width: 0; }
+    .tb-name { font-size: 14px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .tb-status {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 11px;
+      color: var(--text-2);
+      margin-top: 1px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--text-3); flex: 0 0 7px; }
+    .dot.ok { background: var(--ready); box-shadow: 0 0 8px var(--ready); }
+    .dot.wake { background: var(--warn); }
+    .tb-actions { display: flex; align-items: center; gap: 6px; flex: 0 0 auto; }
+    .mini-btn {
+      height: 30px;
+      padding: 0 10px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--text-2);
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .mini-btn:hover { color: var(--text); border-color: var(--border-hi); }
+
+    .stream {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .welcome {
+      margin: auto;
+      text-align: center;
+      max-width: 440px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 10px;
+    }
+    .welcome img { width: 52px; height: 52px; border-radius: 14px; box-shadow: 0 12px 30px rgba(0,0,0,0.5); }
+    .welcome h2 { font-size: 18px; font-weight: 700; letter-spacing: -0.02em; }
+    .welcome p { font-size: 13px; color: var(--text-2); line-height: 1.5; }
+    .pill-row { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; margin-top: 4px; }
+    .quick-pill {
+      padding: 7px 11px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--surface-1);
+      color: var(--text-2);
+      font-size: 12px;
+      cursor: pointer;
+    }
+    .quick-pill:hover { color: var(--text); border-color: var(--accent-hi); }
+
+    .msg { display: flex; flex-direction: column; gap: 4px; }
+    .msg.user { align-items: flex-end; }
+    .bubble {
+      max-width: 88%;
+      padding: 11px 14px;
+      border-radius: 14px;
+      font-size: 14px;
+      line-height: 1.58;
+      word-break: break-word;
+      white-space: pre-wrap;
+    }
+    .msg.user .bubble {
+      background: linear-gradient(180deg, rgba(99,102,241,0.28), rgba(79,70,229,0.22));
+      border: 1px solid rgba(129,140,248,0.36);
+      color: #f8fafc;
+    }
+    .msg.assistant .bubble {
+      width: 100%;
+      max-width: 100%;
+      background: var(--surface-1);
+      border: 1px solid var(--border);
+    }
+    .think-box {
+      margin-bottom: 8px;
+      padding: 6px 10px;
+      border-radius: 8px;
+      border: 1px solid rgba(99,102,241,0.24);
+      background: rgba(99,102,241,0.06);
+    }
+    .think-box summary { cursor: pointer; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.08em; color: #a5b4fc; }
+    .think-body { margin-top: 6px; font-family: var(--mono); font-size: 11.5px; color: var(--text-2); white-space: pre-wrap; }
+    .code-box {
+      margin: 8px 0;
+      border-radius: 9px;
+      border: 1px solid var(--border);
+      background: #06080d;
+      overflow: hidden;
+    }
+    .code-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 4px 10px;
+      font-family: var(--mono);
+      font-size: 10.5px;
+      color: var(--text-3);
+      border-bottom: 1px solid var(--border);
+    }
+    .code-box pre { padding: 10px 12px; overflow-x: auto; font-family: var(--mono); font-size: 12px; line-height: 1.5; color: #dce4f3; }
+    .bubble code { font-family: var(--mono); font-size: 12.5px; background: rgba(255,255,255,0.08); padding: 1px 5px; border-radius: 4px; color: #e0e7ff; }
+    .code-box pre code { background: transparent; padding: 0; }
+    .msg-foot {
+      margin-top: 8px;
+      padding-top: 6px;
+      border-top: 1px solid rgba(255,255,255,0.06);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--text-3);
+    }
+    .msg-foot strong { color: var(--ready); }
+
+    .composer {
+      flex: 0 0 auto;
+      display: flex;
+      align-items: flex-end;
+      gap: 8px;
+      padding: 10px 14px max(12px, env(safe-area-inset-bottom));
+      border-top: 1px solid var(--border);
+      background: rgba(11, 14, 22, 0.94);
+    }
+    .composer textarea {
+      flex: 1;
+      min-height: 42px;
+      max-height: 130px;
+      padding: 10px 13px;
+      border-radius: 12px;
+      border: 1px solid var(--border-hi);
+      background: var(--well);
+      color: var(--text);
+      font-family: var(--font);
+      font-size: 14px;
+      line-height: 1.4;
+      resize: none;
+      outline: none;
+    }
+    .composer textarea:focus { border-color: var(--accent-hi); }
+    .composer .btn-primary { height: 42px; padding: 0 18px; border-radius: 12px; }
+  </style>
+</head>
+<body>
+  <div class="lock-wrap hidden" id="lockView">
+    <div class="lock-card">
+      <div class="brand-row">
+        <img src="/assets/forgellama.png" alt="ForgeLlama">
+        <div>
+          <div class="brand-title">ForgeLlama Pocket Cloud</div>
+          <div class="brand-sub">Private Self-Hosted AI Gateway</div>
+        </div>
+      </div>
+      <p class="lock-desc">Enter a personal API key created in <strong>ForgeLlama Studio → Cloud &amp; API</strong> to connect securely to your PC's GPU from anywhere.</p>
+      <form class="lock-form" id="lockForm">
+        <input class="lock-input" id="keyInput" type="password" placeholder="sk-forge-xxxxxxxxxxxxxxxx" autocomplete="off" spellcheck="false" required>
+        <div class="lock-err" id="lockErr"></div>
+        <button class="btn-primary" type="submit" id="btnUnlock">Connect to My PC</button>
+      </form>
+      <div class="lock-foot">Your API key is saved only on this device's browser storage.</div>
+    </div>
+  </div>
+
+  <div class="app hidden" id="chatView">
+    <header class="topbar">
+      <div class="tb-left">
+        <img src="/assets/forgellama.png" alt="ForgeLlama">
+        <div class="tb-meta">
+          <div class="tb-name" id="hdrModel">ForgeLlama Cloud</div>
+          <div class="tb-status"><span class="dot" id="hdrDot"></span><span id="hdrStatus">Checking home GPU…</span></div>
+        </div>
+      </div>
+      <div class="tb-actions">
+        <button class="mini-btn" id="btnNewChat" type="button">New Chat</button>
+        <button class="mini-btn" id="btnLogout" type="button" title="Forget saved API key on this device">Lock</button>
+      </div>
+    </header>
+
+    <main class="stream" id="stream">
+      <div class="welcome" id="welcome">
+        <img src="/assets/forgellama.png" alt="">
+        <h2>Connected to Your Private GPU</h2>
+        <p>Every prompt runs privately on your own computer — zero cloud fees, zero third-party data retention.</p>
+        <div class="pill-row">
+          <button type="button" class="quick-pill" data-q="Give me 3 concise productivity tips for deep focus today.">✨ Quick focus tips</button>
+          <button type="button" class="quick-pill" data-q="Explain how KV cache quantization lets LLMs run 1M context on consumer GPUs in 4 bullets.">🧠 Explain 1M context</button>
+          <button type="button" class="quick-pill" data-q="Write a clean Python function to retry an HTTP request with exponential backoff.">💻 Python retry helper</button>
+        </div>
+      </div>
+    </main>
+
+    <form class="composer" id="chatForm">
+      <textarea id="promptBox" rows="1" placeholder="Message your PC's AI…" autocomplete="off"></textarea>
+      <button class="btn-primary" id="btnSend" type="submit">Send</button>
+    </form>
+  </div>
+
+  <script>
+  (() => {
+    const STORAGE_KEY = "forgellama_remote_api_key";
+    const $ = (id) => document.getElementById(id);
+    let apiKey = "";
+    let activeModel = "local-model";
+    let historyMsgs = [];
+    let abortCtrl = null;
+
+    function esc(s) {
+      return String(s == null ? "" : s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+    }
+
+    function renderMd(txt) {
+      const blocks = [];
+      let h = esc(txt).replace(/```([\w.+-]*)\n([\s\S]*?)```/g, (_, lang, code) => {
+        const i = blocks.length;
+        blocks.push(`<div class="code-box"><div class="code-head"><span>${lang || "code"}</span><button type="button" class="mini-btn" style="height:20px;font-size:10px;padding:0 7px;" data-copy-code="${i}">Copy</button></div><pre><code>${code}</code></pre></div>`);
+        return `\x00C${i}\x00`;
+      });
+      h = h.replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>")
+           .replace(/`([^`\n]+)`/g, "<code>$1</code>");
+      return { html: h.replace(/\x00C(\d+)\x00/g, (_, i) => blocks[Number(i)] || ""), rawBlocks: blocks };
+    }
+
+    function checkHashPairing() {
+      const hash = window.location.hash || "";
+      const m = hash.match(/(?:^|[#&])key=([^&]+)/);
+      if (m && m[1]) {
+        const decoded = decodeURIComponent(m[1]).trim();
+        if (decoded) {
+          localStorage.setItem(STORAGE_KEY, decoded);
+          try { window.history.replaceState(null, "", window.location.pathname + window.location.search); } catch {}
+          return decoded;
+        }
+      }
+      return (localStorage.getItem(STORAGE_KEY) || "").trim();
+    }
+
+    async function refreshHealth() {
+      try {
+        const r = await fetch("/health", { cache: "no-store" });
+        if (!r.ok) return;
+        const j = await r.json();
+        if (j.model) activeModel = j.model;
+        $("hdrModel").textContent = activeModel || "ForgeLlama Cloud";
+        if (j.modelReady) {
+          $("hdrDot").className = "dot ok";
+          $("hdrStatus").textContent = "Home GPU Online · Ready";
+        } else if (j.autoWake) {
+          $("hdrDot").className = "dot wake";
+          $("hdrStatus").textContent = "Standby · Auto-wakes GPU on first message";
+        } else {
+          $("hdrDot").className = "dot";
+          $("hdrStatus").textContent = "Server standby on host PC";
+        }
+      } catch {
+        $("hdrDot").className = "dot";
+        $("hdrStatus").textContent = "Reconnecting…";
+      }
+    }
+
+    async function verifyKey(candidate) {
+      const r = await fetch("/v1/models", {
+        headers: { "Authorization": "Bearer " + candidate },
+        cache: "no-store"
+      });
+      if (!r.ok) {
+        let msg = `Authentication failed (HTTP ${r.status})`;
+        try { const j = await r.json(); if (j.error && j.error.message) msg = j.error.message; } catch {}
+        throw new Error(msg);
+      }
+      const j = await r.json();
+      if (j && Array.isArray(j.data) && j.data[0] && j.data[0].id) {
+        activeModel = j.data[0].id;
+      }
+      return true;
+    }
+
+    function showChat() {
+      $("lockView").classList.add("hidden");
+      $("chatView").classList.remove("hidden");
+      $("hdrModel").textContent = activeModel;
+      refreshHealth();
+      setInterval(refreshHealth, 12000);
+    }
+
+    function showLock(errMsg) {
+      $("chatView").classList.add("hidden");
+      $("lockView").classList.remove("hidden");
+      $("lockErr").textContent = errMsg || "";
+    }
+
+    async function sendPrompt(text) {
+      if (abortCtrl) { abortCtrl.abort(); abortCtrl = null; return; }
+      const prompt = (text || "").trim();
+      if (!prompt) return;
+
+      $("welcome").classList.add("hidden");
+      $("promptBox").value = "";
+      $("promptBox").style.height = "auto";
+
+      const uRow = document.createElement("div");
+      uRow.className = "msg user";
+      uRow.innerHTML = `<div class="bubble">${esc(prompt)}</div>`;
+      $("stream").appendChild(uRow);
+      historyMsgs.push({ role: "user", content: prompt });
+
+      const aRow = document.createElement("div");
+      aRow.className = "msg assistant";
+      aRow.innerHTML = `
+        <div class="bubble">
+          <details class="think-box hidden"><summary>Reasoning</summary><div class="think-body"></div></details>
+          <div class="body">Connecting to home GPU…</div>
+          <div class="msg-foot"><span class="mf-l">Streaming…</span><span class="mf-r"></span></div>
+        </div>
+      `;
+      $("stream").appendChild(aRow);
+      $("stream").scrollTop = $("stream").scrollHeight;
+
+      const thinkBox = aRow.querySelector(".think-box");
+      const thinkBody = aRow.querySelector(".think-body");
+      const bodyEl = aRow.querySelector(".body");
+      const footL = aRow.querySelector(".mf-l");
+      const footR = aRow.querySelector(".mf-r");
+
+      abortCtrl = new AbortController();
+      $("btnSend").textContent = "Stop";
+      $("btnSend").classList.add("stop");
+
+      const t0 = performance.now();
+      let tFirst = null;
+      let ans = "";
+      let think = "";
+      let inThink = false;
+      let chunks = 0;
+      let timings = null;
+
+      try {
+        const resp = await fetch("/v1/chat/completions", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "Authorization": "Bearer " + apiKey
+          },
+          signal: abortCtrl.signal,
+          body: JSON.stringify({
+            model: activeModel,
+            messages: historyMsgs,
+            stream: true,
+            stream_options: { include_usage: true },
+            timings_per_token: true
+          })
+        });
+        if (resp.status === 401) {
+          localStorage.removeItem(STORAGE_KEY);
+          showLock("API key was revoked or is invalid.");
+          return;
+        }
+        if (!resp.ok) {
+          let em = `HTTP ${resp.status}`;
+          try { const ej = await resp.json(); if (ej.error && ej.error.message) em = ej.error.message; } catch {}
+          throw new Error(em);
+        }
+
+        const reader = resp.body.getReader();
+        const dec = new TextDecoder("utf-8");
+        let pending = "";
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          pending += dec.decode(value, { stream: true });
+          const lines = pending.split("\n");
+          pending = lines.pop() || "";
+          for (const raw of lines) {
+            const line = raw.trim();
+            if (!line.startsWith("data:")) continue;
+            const payload = line.slice(5).trim();
+            if (payload === "[DONE]") continue;
+            let obj;
+            try { obj = JSON.parse(payload); } catch { continue; }
+            if (obj.timings) timings = obj.timings;
+            const d = obj.choices && obj.choices[0] && obj.choices[0].delta;
+            if (!d) continue;
+            if (d.reasoning_content) {
+              if (tFirst === null) tFirst = performance.now();
+              chunks++;
+              think += d.reasoning_content;
+              thinkBox.classList.remove("hidden");
+              thinkBody.textContent = think;
+            }
+            if (d.content) {
+              if (tFirst === null) tFirst = performance.now();
+              chunks++;
+              let piece = d.content;
+              if (piece.includes("<think>")) { inThink = true; piece = piece.replace("<think>", ""); }
+              if (piece.includes("</think>")) {
+                const pts = piece.split("</think>");
+                think += pts[0];
+                inThink = false;
+                thinkBox.classList.remove("hidden");
+                thinkBody.textContent = think;
+                piece = pts.slice(1).join("");
+              }
+              if (inThink) { think += piece; thinkBox.classList.remove("hidden"); thinkBody.textContent = think; }
+              else if (piece) { ans += piece; bodyEl.innerHTML = renderMd(ans).html; }
+            }
+            $("stream").scrollTop = $("stream").scrollHeight;
+          }
+        }
+        const elapsed = Math.max(0.05, (performance.now() - (tFirst || t0)) / 1000);
+        const toks = (timings && timings.predicted_n) || chunks;
+        const tps = (timings && timings.predicted_per_second) || (toks / elapsed);
+        if (ans) {
+          bodyEl.innerHTML = renderMd(ans).html;
+          bodyEl.querySelectorAll("[data-copy-code]").forEach((btn) => {
+            btn.onclick = () => {
+              const pre = btn.closest(".code-box") && btn.closest(".code-box").querySelector("code");
+              if (pre && navigator.clipboard) navigator.clipboard.writeText(pre.textContent).then(() => { btn.textContent = "Copied"; setTimeout(() => btn.textContent = "Copy", 1200); });
+            };
+          });
+          historyMsgs.push({ role: "assistant", content: ans });
+        } else if (think) {
+          bodyEl.textContent = "(Completed inside Reasoning above)";
+        }
+        footL.innerHTML = `<strong>${tps.toFixed(1)} tok/s</strong>`;
+        footR.textContent = `${toks} tokens`;
+        refreshHealth();
+      } catch (err) {
+        if (err.name === "AbortError") {
+          footL.textContent = "Stopped";
+        } else {
+          bodyEl.textContent = "Error: " + err.message;
+          footL.textContent = "Failed";
+        }
+      } finally {
+        abortCtrl = null;
+        $("btnSend").textContent = "Send";
+        $("btnSend").classList.remove("stop");
+      }
+    }
+
+    $("lockForm").onsubmit = async (e) => {
+      e.preventDefault();
+      const cand = $("keyInput").value.trim();
+      $("btnUnlock").disabled = true;
+      $("lockErr").textContent = "";
+      try {
+        await verifyKey(cand);
+        apiKey = cand;
+        localStorage.setItem(STORAGE_KEY, apiKey);
+        showChat();
+      } catch (err) {
+        $("lockErr").textContent = err.message;
+      } finally {
+        $("btnUnlock").disabled = false;
+      }
+    };
+
+    $("chatForm").onsubmit = (e) => { e.preventDefault(); sendPrompt($("promptBox").value); };
+    $("promptBox").addEventListener("input", () => {
+      const t = $("promptBox");
+      t.style.height = "auto";
+      t.style.height = Math.min(130, Math.max(42, t.scrollHeight)) + "px";
+    });
+    $("promptBox").addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendPrompt($("promptBox").value); }
+    });
+    document.querySelectorAll(".quick-pill").forEach((b) => { b.onclick = () => sendPrompt(b.dataset.q); });
+    $("btnNewChat").onclick = () => {
+      if (abortCtrl) abortCtrl.abort();
+      historyMsgs = [];
+      $("stream").querySelectorAll(".msg").forEach((m) => m.remove());
+      $("welcome").classList.remove("hidden");
+    };
+    $("btnLogout").onclick = () => {
+      if (abortCtrl) abortCtrl.abort();
+      localStorage.removeItem(STORAGE_KEY);
+      apiKey = "";
+      $("keyInput").value = "";
+      showLock("");
+    };
+
+    (async () => {
+      const saved = checkHashPairing();
+      if (!saved) { showLock(""); return; }
+      try {
+        await verifyKey(saved);
+        apiKey = saved;
+        showChat();
+      } catch (err) {
+        showLock(err.message);
+      }
+    })();
+  })();
+  </script>
+</body>
+</html>
