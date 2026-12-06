@@ -1,0 +1,1691 @@
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const RING_CIRC = 2 * Math.PI * 27;
+
+  const state = {
+    status: null,
+    config: null,
+    presets: [],
+    selectedPresetId: null,
+    configDirty: false,
+    busyPower: false,
+    activeTab: "console",
+    modelsSub: "advisor",
+    advisorReport: null,
+    advisorCat: "all",
+    advisorShowAll: false,
+    hfHighlightQuant: "",
+    localModels: [],
+    deleteTarget: null,
+    hfResults: [],
+    hfSelectedRepo: null,
+    hfRepoData: null,
+    hfLoadedOnce: false,
+    downloads: [],
+    prevCompletedIds: new Set(),
+    logRaw: "",
+    logFilter: "all",
+    logQuery: "",
+    autoScroll: true,
+    snippetLang: "curl",
+    benchAbort: null,
+    benchRunning: false,
+    clientTps: null,
+    clientPrefill: null,
+    prevState: "stopped"
+  };
+
+  const BENCH_PROMPTS = {
+    speed: "Explain how Mixture-of-Experts (MoE) routing reduces active FLOPs per token compared to dense transformers. Use concise bullet points.",
+    reason: "A bat and a ball cost $1.10 in total. The bat costs $1.00 more than the ball. Then a second identical ball is added with a 20% discount on the second ball only. What is the exact total for the bat and both balls? Show brief steps.",
+    code: "Write a clean, idiomatic TypeScript function implementing a fixed-capacity ring buffer with O(1) push and iteration, plus brief time/space complexity notes."
+  };
+
+  /* ---------- Utilities ---------- */
+  function toast(msg) {
+    const el = $("toast");
+    el.textContent = msg;
+    el.classList.add("show");
+    clearTimeout(toast._t);
+    toast._t = setTimeout(() => el.classList.remove("show"), 2400);
+  }
+
+  function escHtml(str) {
+    return String(str == null ? "" : str).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+  }
+
+  function fmtUptime(sec) {
+    if (sec == null || sec < 0) return "";
+    sec = Math.floor(sec);
+    const h = Math.floor(sec / 3600);
+    const m = Math.floor((sec % 3600) / 60);
+    const s = sec % 60;
+    if (h > 0) return `${h}h ${String(m).padStart(2, "0")}m`;
+    if (m > 0) return `${m}m ${String(s).padStart(2, "0")}s`;
+    return `${s}s`;
+  }
+
+  function fmtEta(sec) {
+    if (!sec || sec <= 0) return "—";
+    if (sec >= 3600) return `${Math.floor(sec / 3600)}h ${Math.floor((sec % 3600) / 60)}m`;
+    if (sec >= 60) return `${Math.floor(sec / 60)}m ${sec % 60}s`;
+    return `${sec}s`;
+  }
+
+  function fmtInt(n) {
+    return n == null ? "0" : Number(n).toLocaleString();
+  }
+
+  function fmtCompact(n) {
+    const v = Number(n || 0);
+    if (v >= 1e6) return (v / 1e6).toFixed(1) + "M";
+    if (v >= 1e3) return (v / 1e3).toFixed(1) + "k";
+    return String(v);
+  }
+
+  function fmtBytes(b) {
+    const v = Number(b || 0);
+    if (v >= 1073741824) return (v / 1073741824).toFixed(2) + " GB";
+    if (v >= 1048576) return (v / 1048576).toFixed(1) + " MB";
+    if (v >= 1024) return (v / 1024).toFixed(0) + " KB";
+    return v + " B";
+  }
+
+  function shortGpuName(name) {
+    if (!name) return "No NVIDIA GPU";
+    return name.replace(/^NVIDIA\s+GeForce\s+/i, "").replace(/\s+GPU$/i, "");
+  }
+
+  function toArr(v) {
+    return Array.isArray(v) ? v : (v ? [v] : []);
+  }
+
+  function copyText(text, label) {
+    if (!text) return;
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(() => toast(label || "Copied")).catch(() => fallbackCopy(text, label));
+    } else {
+      fallbackCopy(text, label);
+    }
+  }
+
+  function fallbackCopy(text, label) {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    try { document.execCommand("copy"); toast(label || "Copied"); } catch {}
+    ta.remove();
+  }
+
+  /* ---------- SVG Sparklines ---------- */
+  function renderSparkline(svgEl, rawValues, strokeColor, maxFixed) {
+    if (!svgEl) return;
+    const vals = toArr(rawValues).map(Number).filter((v) => !isNaN(v));
+    const w = 96, h = 32, pad = 2;
+    if (vals.length < 2) {
+      svgEl.innerHTML = `<line x1="0" y1="${h - 4}" x2="${w}" y2="${h - 4}" stroke="rgba(255,255,255,0.08)" stroke-width="1" stroke-dasharray="2 3"/>`;
+      return;
+    }
+    const peak = maxFixed != null ? maxFixed : Math.max(1, ...vals) * 1.12;
+    const step = w / Math.max(1, vals.length - 1);
+    const pts = vals.map((v, i) => {
+      const clamped = Math.max(0, Math.min(peak, v));
+      const x = (i * step).toFixed(1);
+      const y = (h - pad - (clamped / peak) * (h - pad * 2)).toFixed(1);
+      return `${x},${y}`;
+    });
+    const lastPt = pts[pts.length - 1].split(",");
+    const areaPts = `0,${h} ${pts.join(" ")} ${w},${h}`;
+    const gid = `g_${svgEl.id}`;
+    svgEl.innerHTML = `
+      <defs>
+        <linearGradient id="${gid}" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="${strokeColor}" stop-opacity="0.28"/>
+          <stop offset="100%" stop-color="${strokeColor}" stop-opacity="0.0"/>
+        </linearGradient>
+      </defs>
+      <polygon points="${areaPts}" fill="url(#${gid})"/>
+      <polyline points="${pts.join(" ")}" fill="none" stroke="${strokeColor}" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"/>
+      <circle cx="${lastPt[0]}" cy="${lastPt[1]}" r="2.2" fill="${strokeColor}"/>
+    `;
+  }
+
+  /* ---------- Status Rendering ---------- */
+  function applyStatus(s) {
+    state.status = s;
+    $("connDot").classList.remove("offline");
+
+    const effectiveStatus = (state.benchRunning && (s.status === "ready" || s.status === "generating"))
+      ? "generating"
+      : (s.status || "stopped");
+
+    document.body.dataset.state = effectiveStatus;
+    $("statusRing").dataset.state = effectiveStatus;
+
+    if ((effectiveStatus === "loading" || effectiveStatus === "error") && state.prevState === "stopped" && state.activeTab !== "console") {
+      switchTab("console");
+    }
+    state.prevState = effectiveStatus;
+
+    $("buildBadge").textContent = s.buildInfo
+      ? `llama.cpp ${s.buildInfo} · CUDA`
+      : `llama-server · port ${s.port || 9931}`;
+
+    const ep = s.endpoint || `http://127.0.0.1:${s.port || 9931}/v1`;
+    $("endpointText").textContent = ep.replace(/^https?:\/\//, "");
+    $("endpointText").dataset.full = ep;
+
+    // Header & tab download indicator
+    const dl = s.downloads || { activeCount: 0, speedMBps: 0, progressPct: 0 };
+    const dlActive = dl.activeCount > 0;
+    $("hdrDlPill").classList.toggle("hidden", !dlActive);
+    $("badgeTabDl").classList.toggle("hidden", !dlActive);
+    if (dlActive) {
+      const spd = dl.speedMBps > 0 ? ` · ${Number(dl.speedMBps).toFixed(1)} MB/s` : "";
+      $("hdrDlText").textContent = `↓ ${Math.round(dl.progressPct || 0)}%${spd}`;
+      $("badgeTabDl").textContent = String(dl.activeCount);
+    }
+
+    // Ring arc
+    const arc = $("ringArc");
+    const center = $("ringCenter");
+    arc.style.strokeDasharray = String(RING_CIRC);
+    if (effectiveStatus === "loading") {
+      const pct = Math.max(4, Math.min(100, s.loadProgress || 8));
+      arc.style.strokeDashoffset = String(RING_CIRC * (1 - pct / 100));
+      center.innerHTML = `${pct}%`;
+    } else if (effectiveStatus === "ready" || effectiveStatus === "generating") {
+      arc.style.strokeDashoffset = "0";
+      center.innerHTML = `<span class="ring-dot"></span>`;
+    } else if (effectiveStatus === "error") {
+      arc.style.strokeDashoffset = "0";
+      center.innerHTML = `!`;
+    } else {
+      arc.style.strokeDashoffset = String(RING_CIRC);
+      center.innerHTML = `<span class="ring-dot"></span>`;
+    }
+
+    const titles = { stopped: "Stopped", loading: "Loading Model", ready: "Ready", generating: "Generating", error: "Launch Failed" };
+    $("statusTitle").textContent = titles[effectiveStatus] || "Stopped";
+
+    if (effectiveStatus === "generating") {
+      $("slotBadge").textContent = `${Math.max(1, s.activeSlots || 1)} / ${s.totalSlots || 1} slot active`;
+    } else if (effectiveStatus === "ready") {
+      $("slotBadge").textContent = `${s.totalSlots || 1} slot idle`;
+    } else if (effectiveStatus === "loading") {
+      $("slotBadge").textContent = s.loadStage || "Starting";
+    } else if (effectiveStatus === "error") {
+      $("slotBadge").textContent = "Process exited";
+    } else {
+      $("slotBadge").textContent = "Standby";
+    }
+
+    const metaBits = [];
+    if (s.pid) metaBits.push(`PID ${s.pid}`);
+    if (s.uptimeSec != null && effectiveStatus !== "stopped" && effectiveStatus !== "error") {
+      metaBits.push(`Up ${fmtUptime(s.uptimeSec)}`);
+    }
+    $("uptimeInline").textContent = metaBits.join("  ·  ");
+
+    const pills = [];
+    const activePresetObj = state.presets.find((p) => p.id === (s.activePreset || state.selectedPresetId));
+    if (s.model) pills.push(`<span class="spec-pill mono">${escHtml(s.model)}</span>`);
+    if (s.quantization) pills.push(`<span class="spec-pill">${escHtml(s.quantization)}</span>`);
+    else if (activePresetObj && activePresetObj.badge) pills.push(`<span class="spec-pill">${escHtml(activePresetObj.badge)}</span>`);
+    const ctxVal = s.context || s.configuredContext;
+    if (ctxVal) pills.push(`<span class="spec-pill mono">${fmtInt(ctxVal)} ctx</span>`);
+    if (effectiveStatus === "ready" || effectiveStatus === "generating") {
+      const m = s.modalities || {};
+      if (m.vision) pills.push(`<span class="spec-pill cap">Vision</span>`);
+      if (m.video) pills.push(`<span class="spec-pill cap">Video</span>`);
+      if (m.tools) pills.push(`<span class="spec-pill cap">Tools</span>`);
+      if (m.reasoning) pills.push(`<span class="spec-pill cap">Reasoning</span>`);
+    } else if (activePresetObj) {
+      if (activePresetObj.sizeGB) pills.push(`<span class="spec-pill mono">${activePresetObj.sizeGB} GB</span>`);
+      if (activePresetObj.vision) pills.push(`<span class="spec-pill cap">Multimodal</span>`);
+    }
+    $("specPills").innerHTML = pills.join("");
+
+    const running = effectiveStatus === "ready" || effectiveStatus === "generating" || effectiveStatus === "loading";
+    const btnPower = $("btnPower");
+    btnPower.disabled = state.busyPower;
+    if (!running) {
+      btnPower.classList.remove("stop");
+      $("btnPowerLabel").textContent = "Launch Server";
+      $("btnPowerIcon").innerHTML = `<polygon points="6 3 20 12 6 21 6 3" fill="currentColor" stroke="none"/>`;
+    } else {
+      btnPower.classList.add("stop");
+      $("btnPowerLabel").textContent = effectiveStatus === "loading" ? "Abort Launch" : "Stop Server";
+      $("btnPowerIcon").innerHTML = `<rect x="5" y="5" width="14" height="14" rx="2" fill="currentColor" stroke="none"/>`;
+    }
+
+    const btnRestart = $("btnRestart");
+    btnRestart.classList.toggle("hidden", !running);
+    btnRestart.disabled = state.busyPower;
+    btnRestart.classList.toggle("highlight", !!s.pendingRestart);
+    $("btnRestartLabel").textContent = s.pendingRestart ? "Restart & Apply" : "Restart";
+
+    $("btnChat").disabled = !(effectiveStatus === "ready" || effectiveStatus === "generating");
+
+    // Staged loading bar
+    const loadStrip = $("loadStrip");
+    loadStrip.classList.toggle("hidden", effectiveStatus !== "loading");
+    if (effectiveStatus === "loading") {
+      const pct = Math.max(6, Math.min(100, s.loadProgress || 8));
+      $("loadStage").textContent = s.loadStage || "Loading";
+      $("loadMsg").textContent = s.loadMessage || "Preparing runtime…";
+      $("loadPct").textContent = `${pct}%`;
+      $("loadBarFill").style.width = `${pct}%`;
+      [...$("loadSteps").children].forEach((sp) => {
+        const min = Number(sp.dataset.min || 0);
+        sp.classList.toggle("done", pct >= min + 14 || pct === 100);
+        sp.classList.toggle("active", pct >= min && pct < min + 14 && pct < 100);
+      });
+    }
+
+    renderAlertStrip(s, effectiveStatus);
+    renderEngineStrip(s);
+
+    // Telemetry 1: Throughput
+    const liveTps = s.tokensPerSec || state.clientTps;
+    const livePrefill = s.promptTokensPerSec || state.clientPrefill;
+    if (liveTps && liveTps > 0) {
+      $("mTps").innerHTML = `${Number(liveTps).toFixed(1)}<span class="mc-unit">tok/s</span>`;
+      $("mTpsSub").textContent = effectiveStatus === "generating" ? "Streaming tokens" : "Last decode speed";
+    } else {
+      $("mTps").innerHTML = `—<span class="mc-unit">tok/s</span>`;
+      $("mTpsSub").textContent = (effectiveStatus === "ready")
+        ? (s.metricsEnabled ? "Ready · waiting for prompt" : "Run Benchmark or Restart for /metrics")
+        : "Server offline";
+    }
+    const tagMet = $("tagMetrics");
+    if (effectiveStatus === "generating") { tagMet.textContent = "Streaming"; tagMet.className = "mc-tag live"; }
+    else if (s.metricsEnabled) { tagMet.textContent = "/metrics"; tagMet.className = "mc-tag live"; }
+    else if (effectiveStatus === "ready") { tagMet.textContent = "Bench / Log"; tagMet.className = "mc-tag"; }
+    else { tagMet.textContent = "Standby"; tagMet.className = "mc-tag"; }
+    $("mTpsFootLeft").textContent = livePrefill ? `Prefill: ${Number(livePrefill).toFixed(1)} tok/s` : "Prefill: —";
+    $("mTpsFootRight").textContent = `Total: ${fmtInt(s.totalTokens || 0)} tok`;
+    renderSparkline($("sparkTps"), (s.history && s.history.tps) || [], "#34d399", null);
+
+    // Telemetry 2: VRAM
+    if (s.vramTotalMiB) {
+      const usedGB = (s.vramUsedMiB || 0) / 1024;
+      const totGB = s.vramTotalMiB / 1024;
+      const pct = Math.min(100, (s.vramUsedMiB / s.vramTotalMiB) * 100);
+      const freeMiB = Math.max(0, s.vramTotalMiB - (s.vramUsedMiB || 0));
+      $("mVram").innerHTML = `${usedGB.toFixed(2)}<span class="mc-unit">/ ${totGB.toFixed(1)} GB</span>`;
+      $("mVramPct").textContent = `${Math.round(pct)}%`;
+      $("mGpuName").textContent = shortGpuName(s.gpuName);
+      $("mVramFree").textContent = `${fmtInt(freeMiB)} MiB free`;
+      $("mVramMiB").textContent = `${fmtInt(s.vramUsedMiB)} MiB`;
+      setBar("barVram", pct, 88, 95);
+      renderSparkline($("sparkVram"), (s.history && s.history.vram) || [], pct >= 95 ? "#f87171" : "#818cf8", 100);
+    } else {
+      $("mVram").innerHTML = `—<span class="mc-unit">GB</span>`;
+      $("mGpuName").textContent = "No NVIDIA GPU detected";
+    }
+
+    // Telemetry 3: GPU Compute
+    if (s.gpuUtil != null) {
+      const util = Math.max(0, Math.min(100, Math.round(s.gpuUtil)));
+      $("mGpuUtil").innerHTML = `${util}<span class="mc-unit">%</span>`;
+      $("mGpuTherm").textContent = s.gpuTempC != null ? `${s.gpuTempC}°C` : "—°C";
+      $("mGpuPower").textContent = s.gpuPowerW != null ? `Power draw: ${Number(s.gpuPowerW).toFixed(1)} W` : "Power: —";
+      $("mGpuState").textContent = util >= 75 ? "High load" : util >= 20 ? "Active" : "Idle";
+      setBar("barGpu", util, 80, 95);
+      renderSparkline($("sparkGpu"), (s.history && s.history.gpu) || [], "#38bdf8", 100);
+    }
+
+    // Telemetry 4: Host RAM & CPU
+    if (s.ramTotalGB) {
+      const rPct = Math.min(100, (s.ramUsedGB / s.ramTotalGB) * 100);
+      $("mRam").innerHTML = `${Number(s.ramUsedGB).toFixed(1)}<span class="mc-unit">/ ${Number(s.ramTotalGB).toFixed(1)} GB</span>`;
+      $("mCpuName").textContent = s.cpuName || "Host CPU";
+      $("mCpuBadge").textContent = `CPU ${Math.round(s.cpuUtil || 0)}%`;
+      $("mServerRam").textContent = s.serverRamGB ? `Server RSS: ${Number(s.serverRamGB).toFixed(2)} GB` : "Server RSS: —";
+      $("mRamPct").textContent = `${Math.round(rPct)}%`;
+      setBar("barRam", rPct, 82, 92);
+      renderSparkline($("sparkRam"), (s.history && s.history.cpu) || [], "#a78bfa", 100);
+    }
+
+    updateApiTab(s);
+  }
+
+  function setBar(id, pct, warnAt, hotAt) {
+    const el = $(id);
+    if (!el) return;
+    el.querySelector("i").style.width = `${Math.max(0, Math.min(100, pct)).toFixed(1)}%`;
+    el.classList.toggle("warn", pct >= warnAt && pct < hotAt);
+    el.classList.toggle("hot", pct >= hotAt);
+  }
+
+  function renderAlertStrip(s, effectiveStatus) {
+    const strip = $("alertStrip");
+    const actions = $("alertActions");
+    if (s.lastError && effectiveStatus === "error") {
+      strip.classList.remove("hidden");
+      strip.dataset.kind = "error";
+      $("alertIcon").textContent = "!";
+      $("alertText").textContent = s.lastError;
+      actions.innerHTML = `<button class="mini-btn" id="alViewLog">View Console</button><button class="mini-btn" id="alDismissErr">Dismiss</button>`;
+      $("alViewLog").onclick = () => switchTab("console");
+      $("alDismissErr").onclick = async () => { await fetch("/api/clear-error", { method: "POST" }); await pollStatus(); };
+      return;
+    }
+    if (s.warning) {
+      strip.classList.remove("hidden");
+      strip.dataset.kind = "warn";
+      $("alertIcon").textContent = "!";
+      $("alertText").textContent = s.warning;
+      actions.innerHTML = "";
+      return;
+    }
+    if (s.pendingRestart) {
+      strip.classList.remove("hidden");
+      strip.dataset.kind = "info";
+      $("alertIcon").textContent = "↻";
+      $("alertText").textContent = "Configuration or preset changed while server is running. Restart to apply the new launch flags.";
+      actions.innerHTML = `<button class="mini-btn accent" id="alRestartNow">Restart &amp; Apply</button>`;
+      $("alRestartNow").onclick = restartServer;
+      return;
+    }
+    strip.classList.add("hidden");
+  }
+
+  function renderEngineStrip(s) {
+    const strip = $("engineStrip");
+    if (!strip) return;
+    const eng = s.engine || {};
+    const needInstall = !s.serverExists || eng.installing;
+    strip.classList.toggle("hidden", !needInstall);
+    if (!needInstall) return;
+
+    const btn = $("btnInstallEngine");
+    const progWrap = $("engProgWrap");
+    if (eng.installing) {
+      $("engTitle").textContent = `Installing llama.cpp (${eng.variant || "auto"})…`;
+      $("engSub").textContent = eng.stage || "Downloading official release…";
+      progWrap.classList.remove("hidden");
+      $("engProgText").textContent = `${Math.round(eng.progressPct || 0)}%`;
+      $("engBarFill").style.width = `${Math.max(4, Math.min(100, eng.progressPct || 0))}%`;
+      btn.disabled = true;
+      btn.textContent = "Installing…";
+    } else if (eng.error) {
+      $("engTitle").textContent = "Engine installation failed";
+      $("engSub").textContent = eng.error;
+      progWrap.classList.add("hidden");
+      btn.disabled = false;
+      btn.textContent = "Retry Install";
+    } else {
+      $("engTitle").textContent = "Local llama.cpp engine not found";
+      $("engSub").textContent = `Auto-detected target: ${eng.variant || "native"} — click to download & configure automatically.`;
+      progWrap.classList.add("hidden");
+      btn.disabled = false;
+      btn.textContent = "Install llama.cpp Engine";
+    }
+  }
+
+  async function installEngine() {
+    $("btnInstallEngine").disabled = true;
+    try {
+      const r = await fetch("/api/engine/install", { method: "POST" });
+      const j = await r.json();
+      if (!j.ok) toast(j.error || "Could not start engine install");
+      else toast("Installing official llama.cpp engine…");
+      await pollStatus();
+    } catch {
+      toast("Engine install request failed");
+    }
+  }
+
+  /* ---------- Hardware Advisor ---------- */
+  async function loadAdvisor() {
+    try {
+      const r = await fetch("/api/advisor", { cache: "no-store" });
+      if (!r.ok) return;
+      state.advisorReport = await r.json();
+      renderAdvisor();
+    } catch {}
+  }
+
+  function renderAdvisor() {
+    const rep = state.advisorReport;
+    if (!rep || !rep.hardware) return;
+    const hw = rep.hardware;
+    $("advTier").textContent = hw.tierName || "Local Hardware";
+    $("advSummary").textContent = hw.summary || "";
+    const bk = $("advBackendBadge");
+    bk.textContent = (hw.gpuBackend || "cpu").toUpperCase() + (hw.unifiedMemory ? " Unified" : "");
+    bk.className = "pill " + (hw.gpuBackend === "cpu" ? "quant" : "fit-gpu");
+
+    const chips = [];
+    if (hw.gpuName) chips.push(`<span class="adv-spec-chip">${escHtml(shortGpuName(hw.gpuName))} · ${hw.vramTotalGB} GB</span>`);
+    chips.push(`<span class="adv-spec-chip">RAM ${hw.ramTotalGB} GB</span>`);
+    chips.push(`<span class="adv-spec-chip">${hw.cpuCores}T ${escHtml(hw.cpuName || "CPU")}</span>`);
+    chips.push(`<span class="adv-spec-chip">GPU Fit ≤ ${hw.fastGpuBudgetGB} GB</span>`);
+    $("advSpecs").innerHTML = chips.join("");
+
+    const recs = toArr(rep.recommendations).filter((item) => {
+      if (!state.advisorShowAll && item.status === "unsupported") return false;
+      if (state.advisorCat === "gpu") return item.status === "effortless";
+      if (state.advisorCat === "vision") return !!item.vision;
+      if (state.advisorCat !== "all") return item.category === state.advisorCat;
+      return true;
+    });
+
+    const grid = $("advGrid");
+    if (recs.length === 0) {
+      grid.innerHTML = `<div class="log-empty" style="grid-column:span 2;">No models match this filter. Toggle "Show models exceeding memory" to view all catalog models.</div>`;
+      return;
+    }
+
+    grid.innerHTML = "";
+    recs.forEach((m) => {
+      const card = document.createElement("div");
+      card.className = `adv-card ${m.status}`;
+      const statusCls = m.status === "effortless" ? "fit-gpu" : m.status === "hybrid_smooth" ? "fit-hybrid" : m.status === "stretch" ? "partial" : "fit-large";
+      const statusIcon = m.status === "effortless" ? "⚡" : m.status === "hybrid_smooth" ? "◐" : m.status === "stretch" ? "△" : "⚠";
+
+      card.innerHTML = `
+        <div class="adv-c-top">
+          <div>
+            <div class="adv-c-name">${escHtml(m.name)}</div>
+            <div class="adv-c-arch">${escHtml(m.architecture)} · ${escHtml(m.family)}</div>
+          </div>
+          <span class="pill ${statusCls}">${statusIcon} ${escHtml(m.statusLabel)}</span>
+        </div>
+        <div class="adv-c-desc">${escHtml(m.summary)}</div>
+        <div class="adv-c-badges">
+          <span class="pill quant">${escHtml(m.estTokPerSec)}</span>
+          ${toArr(m.tags).map((t) => `<span class="pill quant">${escHtml(t)}</span>`).join("")}
+        </div>
+        <div class="adv-foot-bar" title="${escHtml(m.memoryNote)}"><i style="width:${m.footprintPct}%"></i></div>
+        <div class="adv-c-foot">
+          <div class="adv-c-quant">Best quant: <strong>${escHtml(m.recommendedQuant)}</strong> (${m.sizeGB} GB) · ${escHtml(m.memoryNote)}</div>
+          ${m.installed
+            ? `<button class="mini-btn ok btn-adv-open">✓ Installed</button>`
+            : `<button class="mini-btn accent btn-adv-open">Get Model →</button>`}
+        </div>
+      `;
+      card.querySelector(".btn-adv-open").onclick = () => {
+        state.hfHighlightQuant = m.quantMatch || m.recommendedQuant || "";
+        $("hfQuery").value = m.repoId;
+        switchModelsSub("hub");
+        searchHf(m.repoId);
+        loadHfRepo(m.repoId);
+      };
+      grid.appendChild(card);
+    });
+  }
+
+  /* ---------- Polling ---------- */
+  async function pollStatus() {
+    try {
+      const r = await fetch("/api/status", { cache: "no-store" });
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      applyStatus(await r.json());
+    } catch {
+      $("connDot").classList.add("offline");
+    }
+  }
+
+  async function pollLog() {
+    try {
+      const r = await fetch("/api/log?n=350", { cache: "no-store" });
+      if (!r.ok) return;
+      const j = await r.json();
+      const text = j.text || "";
+      if (text === state.logRaw) return;
+      state.logRaw = text;
+      renderLogs();
+    } catch {}
+  }
+
+  async function pollDownloads() {
+    try {
+      const r = await fetch("/api/downloads", { cache: "no-store" });
+      if (!r.ok) return;
+      const j = await r.json();
+      const jobs = toArr(j.jobs);
+      let newlyCompleted = false;
+      for (const job of jobs) {
+        if (job.status === "completed" && !state.prevCompletedIds.has(job.id)) {
+          state.prevCompletedIds.add(job.id);
+          newlyCompleted = true;
+          toast(`Download complete: ${job.title}`);
+        }
+      }
+      state.downloads = jobs;
+      renderDownloadsQueue();
+      if (newlyCompleted) {
+        await loadLocalModels();
+        await loadConfig();
+        if (state.hfSelectedRepo) loadHfRepo(state.hfSelectedRepo);
+      }
+    } catch {}
+  }
+
+  /* ---------- Console ---------- */
+  function classifyLine(line) {
+    const l = line.toLowerCase();
+    if (line.startsWith("[launcher]") || line.startsWith("[forge]")) return "sys";
+    if (/error|failed|fatal|panic|oom|invalid argument|exception/.test(l)) return "err";
+    if (/warn/.test(l)) return "warn";
+    if (/eval time|tokens per second|prompt eval|ms per token|slot.*print_timing|tg\s*=/.test(l)) return "perf";
+    if (/server is listening|all slots are idle|http server listening|"status"\s*:\s*"ok"/.test(l)) return "ok";
+    if (/post \/|get \/|http\/1\.1|request:|200 ok/.test(l)) return "http";
+    return "dim";
+  }
+
+  function renderLogs() {
+    const vp = $("logViewport");
+    const lines = state.logRaw ? state.logRaw.split(/\r?\n/).filter((l) => l.length > 0) : [];
+    let errCount = 0;
+    const query = state.logQuery.trim().toLowerCase();
+
+    const filtered = [];
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      const cls = classifyLine(line);
+      if (cls === "err") errCount++;
+      if (state.logFilter === "perf" && cls !== "perf") continue;
+      if (state.logFilter === "http" && cls !== "http" && cls !== "ok") continue;
+      if (state.logFilter === "warnerr" && cls !== "err" && cls !== "warn") continue;
+      if (query && !line.toLowerCase().includes(query)) continue;
+      filtered.push({ line, cls });
+    }
+
+    const badge = $("badgeConsoleErr");
+    badge.textContent = String(errCount);
+    badge.classList.toggle("hidden", errCount === 0);
+    $("logCount").textContent = `${filtered.length} ${filtered.length === 1 ? "line" : "lines"}`;
+
+    if (filtered.length === 0) {
+      vp.innerHTML = `<div class="log-empty">${lines.length === 0 ? "No log output yet. Launch llama-server to attach live kernel logging." : "No log lines match the active filter."}</div>`;
+      return;
+    }
+
+    vp.innerHTML = filtered.map((item) => `<div class="log-line ${item.cls}">${escHtml(item.line)}</div>`).join("");
+    if (state.autoScroll) vp.scrollTop = vp.scrollHeight;
+  }
+
+  /* ---------- Models Library & Safe Delete ---------- */
+  async function loadLocalModels() {
+    try {
+      const r = await fetch("/api/models", { cache: "no-store" });
+      if (!r.ok) return;
+      const j = await r.json();
+      state.localModels = toArr(j.models);
+      $("localModelCount").textContent = String(state.localModels.length);
+      $("diskSpacePill").textContent = `${j.drive || "Disk"} · ${Number(j.diskFreeGB || 0).toFixed(1)} GB free`;
+      renderLocalModels();
+    } catch {}
+  }
+
+  function renderLocalModels() {
+    const box = $("localModelsList");
+    if (state.localModels.length === 0) {
+      box.innerHTML = `<div class="log-empty">No GGUF models found in model directory. Switch to <strong>Hugging Face Hub</strong> to download your first model.</div>`;
+      return;
+    }
+    box.innerHTML = "";
+    state.localModels.forEach((m) => {
+      const card = document.createElement("div");
+      card.className = "local-card" + (m.inUse ? " in-use" : "");
+
+      const pills = [];
+      if (m.quantization) pills.push(`<span class="pill quant">${escHtml(m.quantization)}</span>`);
+      if (m.inUse) pills.push(`<span class="pill live">● Loaded in Server</span>`);
+      if (m.kind === "mmproj") pills.push(`<span class="pill vision">Vision Projector</span>`);
+      if (m.kind === "partial") pills.push(`<span class="pill partial">Incomplete .part</span>`);
+      if (m.shardCount > 1) pills.push(`<span class="pill quant">${m.shardCount}/${m.expectedShards} shards</span>`);
+
+      const matchingPreset = state.presets.find((p) => p.primaryFile && p.primaryFile.toLowerCase() === String(m.id || "").toLowerCase());
+      const canUse = m.kind === "model" && matchingPreset && !m.inUse;
+
+      card.innerHTML = `
+        <div class="lc-info">
+          <div class="lc-name-row">
+            <span class="lc-name">${escHtml(m.name)}</span>
+            ${pills.join("")}
+          </div>
+          <div class="lc-meta">${escHtml(m.id)}${m.shardCount > 1 ? ` (+${m.shardCount - 1} shard${m.shardCount > 2 ? "s" : ""})` : ""} · Modified ${escHtml(m.lastModified || "")}</div>
+        </div>
+        <div class="lc-right">
+          <span class="lc-size">${Number(m.sizeGB || 0).toFixed(2)} GB</span>
+          ${canUse ? `<button class="mini-btn accent btn-use-model">Use</button>` : ""}
+          <button class="mini-btn danger btn-del-model">Delete</button>
+        </div>
+      `;
+
+      const btnUse = card.querySelector(".btn-use-model");
+      if (btnUse && matchingPreset) {
+        btnUse.onclick = async () => {
+          state.selectedPresetId = matchingPreset.id;
+          $("cfgFlags").value = matchingPreset.flags;
+          syncControlsFromFlags(matchingPreset.flags);
+          renderPresetCards();
+          renderPresetDropdown();
+          await saveConfig(false);
+          toast(`Active preset set to ${matchingPreset.name}`);
+        };
+      }
+
+      card.querySelector(".btn-del-model").onclick = () => openDeleteModal(m);
+      box.appendChild(card);
+    });
+  }
+
+  function openDeleteModal(model) {
+    state.deleteTarget = model;
+    const files = toArr(model.files);
+    $("delSummary").innerHTML = `Permanently delete <strong>${escHtml(model.name)}</strong> (${files.length} file${files.length === 1 ? "" : "s"}, freeing <strong>${Number(model.sizeGB || 0).toFixed(2)} GB</strong>)? This cannot be undone.`;
+    $("delInUseWarn").classList.toggle("hidden", !model.inUse);
+    $("delFilesList").innerHTML = files.map((f) => `<div>${escHtml(f)}</div>`).join("");
+    $("btnConfirmDelete").textContent = model.inUse ? `Stop Server & Delete ${Number(model.sizeGB || 0).toFixed(2)} GB` : `Delete ${Number(model.sizeGB || 0).toFixed(2)} GB`;
+    $("deleteModal").classList.remove("hidden");
+  }
+
+  async function confirmDeleteModel() {
+    const m = state.deleteTarget;
+    if (!m) return;
+    const btn = $("btnConfirmDelete");
+    btn.disabled = true;
+    try {
+      const r = await fetch("/api/models/delete", {
+        method: "POST",
+        headers: { "Content-Type": "application/json; charset=utf-8" },
+        body: JSON.stringify({ id: m.id, forceStop: !!m.inUse })
+      });
+      const j = await r.json();
+      if (!j.ok) {
+        toast(j.error || "Delete failed");
+      } else {
+        toast(`Deleted ${m.name} (freed ${Number(j.freedGB || 0).toFixed(2)} GB)`);
+        $("deleteModal").classList.add("hidden");
+        state.deleteTarget = null;
+        await loadLocalModels();
+        await loadConfig();
+        await pollStatus();
+        if (state.hfSelectedRepo) loadHfRepo(state.hfSelectedRepo);
+      }
+    } catch {
+      toast("Could not delete model");
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  /* ---------- Download Queue UI ---------- */
+  function renderDownloadsQueue() {
+    const qBox = $("dlQueue");
+    const list = $("dlQueueList");
+    if (!state.downloads || state.downloads.length === 0) {
+      qBox.classList.add("hidden");
+      return;
+    }
+    qBox.classList.remove("hidden");
+    list.innerHTML = "";
+    state.downloads.forEach((job) => {
+      const el = document.createElement("div");
+      el.className = "dl-item";
+      const pct = Math.max(0, Math.min(100, Number(job.progressPct || 0)));
+      const barCls = job.status === "completed" ? "dl-bar done" : job.status === "error" ? "dl-bar err" : "dl-bar";
+      let statLine = "";
+      if (job.status === "downloading") {
+        statLine = `${fmtBytes(job.downloadedBytes)} / ${fmtBytes(job.totalBytes)} (${pct.toFixed(1)}%) · ${Number(job.speedMBps || 0).toFixed(1)} MB/s · ETA ${fmtEta(job.etaSec)}`;
+      } else if (job.status === "queued") {
+        statLine = "Queued…";
+      } else if (job.status === "paused") {
+        statLine = `Paused at ${pct.toFixed(1)}% (${fmtBytes(job.downloadedBytes)} / ${fmtBytes(job.totalBytes)})`;
+      } else if (job.status === "completed") {
+        statLine = `Completed · ${fmtBytes(job.totalBytes)}`;
+      } else if (job.status === "cancelled") {
+        statLine = "Cancelled";
+      } else {
+        statLine = "Error";
+      }
+
+      const shardTxt = job.totalFiles > 1 ? ` · File ${job.currentFile}/${job.totalFiles}` : "";
+      let btns = "";
+      if (job.status === "downloading" || job.status === "queued") {
+        btns = `<button class="mini-btn" data-act="pause">Pause</button><button class="mini-btn danger" data-act="cancel">Cancel</button>`;
+      } else if (job.status === "paused" || job.status === "error") {
+        btns = `<button class="mini-btn accent" data-act="resume">Resume</button><button class="mini-btn danger" data-act="cancel">Cancel</button>`;
+      }
+
+      el.innerHTML = `
+        <div class="dl-row">
+          <div class="dl-title">
+            <span>${escHtml(job.title)}</span>
+            ${job.quant ? `<span class="pill quant">${escHtml(job.quant)}</span>` : ""}
+            <span class="dl-stats">${escHtml(shardTxt)}</span>
+          </div>
+          <div class="dl-actions">
+            <span class="dl-stats">${escHtml(statLine)}</span>
+            ${btns}
+          </div>
+        </div>
+        <div class="${barCls}"><i style="width:${pct}%"></i></div>
+        ${job.error ? `<div class="dl-err">${escHtml(job.error)}</div>` : ""}
+      `;
+
+      el.querySelectorAll("[data-act]").forEach((b) => {
+        b.onclick = async () => {
+          await fetch("/api/downloads/action", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ id: job.id, action: b.dataset.act })
+          });
+          await pollDownloads();
+          await loadLocalModels();
+        };
+      });
+      list.appendChild(el);
+    });
+  }
+
+  /* ---------- Hugging Face Hub Browser ---------- */
+  async function searchHf(overrideQuery) {
+    const q = overrideQuery != null ? overrideQuery : $("hfQuery").value.trim();
+    const sort = $("hfSort").value || "downloads";
+    const box = $("hfResults");
+    box.innerHTML = `<div class="log-empty">Searching Hugging Face Hub…</div>`;
+    try {
+      const r = await fetch(`/api/hf/search?q=${encodeURIComponent(q)}&sort=${encodeURIComponent(sort)}`, { cache: "no-store" });
+      const j = await r.json();
+      if (!j.ok) {
+        box.innerHTML = `<div class="log-empty">${escHtml(j.error || "Search failed")}</div>`;
+        return;
+      }
+      state.hfResults = toArr(j.items);
+      state.hfLoadedOnce = true;
+      renderHfResults();
+      if (state.hfResults.length > 0 && !state.hfSelectedRepo) {
+        loadHfRepo(state.hfResults[0].id);
+      }
+    } catch {
+      box.innerHTML = `<div class="log-empty">Could not reach Hugging Face API.</div>`;
+    }
+  }
+
+  function renderHfResults() {
+    const box = $("hfResults");
+    if (state.hfResults.length === 0) {
+      box.innerHTML = `<div class="log-empty">No matching GGUF repositories found. Try another keyword or paste an exact <code>owner/repo</code>.</div>`;
+      return;
+    }
+    box.innerHTML = "";
+    state.hfResults.forEach((item) => {
+      const card = document.createElement("button");
+      card.type = "button";
+      card.className = "hf-repo-card" + (item.id === state.hfSelectedRepo ? " selected" : "");
+      card.innerHTML = `
+        <div class="hr-author">${escHtml(item.author)}${item.gated ? " · 🔒 Gated" : ""}</div>
+        <div class="hr-name">${escHtml(item.name)}</div>
+        <div class="hr-meta">
+          <span>↓ ${fmtCompact(item.downloads)}</span>
+          <span>♥ ${fmtCompact(item.likes)}</span>
+          ${item.pipelineTag ? `<span>${escHtml(item.pipelineTag)}</span>` : ""}
+        </div>
+      `;
+      card.onclick = () => loadHfRepo(item.id);
+      box.appendChild(card);
+    });
+  }
+
+  async function loadHfRepo(repoId) {
+    state.hfSelectedRepo = repoId;
+    renderHfResults();
+    const det = $("hfDetail");
+    det.innerHTML = `<div class="log-empty">Inspecting GGUF files in <code>${escHtml(repoId)}</code>…</div>`;
+    try {
+      const r = await fetch(`/api/hf/repo?repo=${encodeURIComponent(repoId)}`, { cache: "no-store" });
+      const j = await r.json();
+      if (!j.ok) {
+        det.innerHTML = `<div class="log-empty">${escHtml(j.error || "Could not load repository")}</div>`;
+        return;
+      }
+      state.hfRepoData = j;
+      renderHfDetail(j);
+    } catch {
+      det.innerHTML = `<div class="log-empty">Failed to inspect repository files.</div>`;
+    }
+  }
+
+  function renderHfDetail(repo) {
+    const det = $("hfDetail");
+    const quants = toArr(repo.quants);
+    const mmprojs = toArr(repo.mmproj);
+
+    const mmBarHtml = mmprojs.length > 0 ? `
+      <div class="hf-mmproj-bar">
+        <label>
+          <input type="checkbox" id="chkIncludeMmproj" checked>
+          <span>Include Vision Projector (mmproj)</span>
+        </label>
+        <select id="selMmproj">
+          ${mmprojs.map((m, idx) => `<option value="${idx}">${escHtml(m.fileName)} (${m.sizeMB} MB${m.installed ? " · installed" : m.saveAs !== m.fileName ? " → " + m.saveAs : ""})</option>`).join("")}
+        </select>
+      </div>
+    ` : "";
+
+    det.innerHTML = `
+      <div class="hf-det-head">
+        <div>
+          <div class="hf-det-title">${escHtml(repo.id)}</div>
+          <div class="hf-det-sub">↓ ${fmtCompact(repo.downloads)} · ♥ ${fmtCompact(repo.likes)} · Host: ${repo.vramTotalGB || 0} GB VRAM / ${repo.ramTotalGB || 0} GB RAM · ${repo.diskFreeGB || 0} GB disk free</div>
+        </div>
+        <button class="mini-btn" id="btnOpenHfLink">Open on HF ↗</button>
+      </div>
+      ${mmBarHtml}
+      <div class="quant-list" id="hfQuantList"></div>
+    `;
+
+    $("btnOpenHfLink").onclick = () => window.open(repo.url, "_blank", "noopener");
+
+    const qList = $("hfQuantList");
+    if (quants.length === 0) {
+      qList.innerHTML = `<div class="log-empty">No standalone GGUF model weights were found in this repository.</div>`;
+      return;
+    }
+
+    quants.forEach((q) => {
+      const row = document.createElement("div");
+      const hl = state.hfHighlightQuant && q.quant.toUpperCase().includes(state.hfHighlightQuant.toUpperCase());
+      row.className = "quant-row" + (hl ? " hl-match" : "");
+      const fitCls = q.fit === "gpu" ? "fit-gpu" : q.fit === "hybrid" ? "fit-hybrid" : "fit-large";
+      const fitIcon = q.fit === "gpu" ? "⚡" : q.fit === "hybrid" ? "◐" : "⚠";
+
+      row.innerHTML = `
+        <div class="qr-left">
+          <div class="qr-top">
+            <span class="qr-name">${escHtml(q.quant)}</span>
+            ${q.recommended ? `<span class="pill rec">★ Sweet Spot</span>` : ""}
+            <span class="pill ${fitCls}">${fitIcon} ${escHtml(q.fitLabel)}</span>
+            ${q.shardCount > 1 ? `<span class="pill quant">${q.shardCount} shards</span>` : ""}
+          </div>
+          <div class="qr-sub">${escHtml(q.displayName)}</div>
+        </div>
+        <div class="qr-right">
+          <span class="qr-size">${Number(q.sizeGB || 0).toFixed(2)} GB</span>
+          ${q.installed
+            ? `<button class="mini-btn ok" disabled>✓ Installed</button>`
+            : `<button class="mini-btn accent btn-dl-quant" ${q.fitsDisk === false ? "disabled title='Insufficient free disk space'" : ""}>${q.fitsDisk === false ? "No Space" : "Download"}</button>`}
+        </div>
+      `;
+
+      const btnDl = row.querySelector(".btn-dl-quant");
+      if (btnDl) {
+        btnDl.onclick = async () => {
+          btnDl.disabled = true;
+          let selectedMm = null;
+          if (mmprojs.length > 0 && $("chkIncludeMmproj") && $("chkIncludeMmproj").checked) {
+            const idx = parseInt($("selMmproj").value, 10) || 0;
+            const mm = mmprojs[idx];
+            if (mm && !mm.installed) selectedMm = mm;
+          }
+          try {
+            const resp = await fetch("/api/downloads/start", {
+              method: "POST",
+              headers: { "Content-Type": "application/json; charset=utf-8" },
+              body: JSON.stringify({
+                repoId: repo.id,
+                title: q.displayName,
+                quant: q.quant,
+                files: toArr(q.files),
+                mmproj: selectedMm
+              })
+            });
+            const res = await resp.json();
+            if (!res.ok) {
+              toast(res.error || "Could not start download");
+              btnDl.disabled = false;
+            } else {
+              toast(`Downloading ${q.displayName}…`);
+              await pollDownloads();
+            }
+          } catch {
+            toast("Download request failed");
+            btnDl.disabled = false;
+          }
+        };
+      }
+      qList.appendChild(row);
+    });
+  }
+
+  /* ---------- HF Token Modal ---------- */
+  async function loadTokenStatus() {
+    try {
+      const r = await fetch("/api/hf/token", { cache: "no-store" });
+      const j = await r.json();
+      const btn = $("btnHfToken");
+      btn.textContent = j.hasToken ? "HF Token ✓" : "HF Token";
+      btn.classList.toggle("ok", !!j.hasToken);
+      $("tokenStatusLine").textContent = j.hasToken ? `Status: Saved (${j.masked})` : "Status: Not configured (public repos work without a token)";
+    } catch {}
+  }
+
+  async function saveHfToken(val) {
+    try {
+      const r = await fetch("/api/hf/token", {
+        method: "POST",
+        headers: { "Content-Type": "application/json; charset=utf-8" },
+        body: JSON.stringify({ token: val })
+      });
+      const j = await r.json();
+      if (j.ok) {
+        toast(val ? "Hugging Face token saved" : "Hugging Face token cleared");
+        $("hfTokenInput").value = "";
+        $("tokenModal").classList.add("hidden");
+        await loadTokenStatus();
+      }
+    } catch {
+      toast("Could not save token");
+    }
+  }
+
+  /* ---------- Server Actions ---------- */
+  async function togglePower() {
+    if (state.busyPower) return;
+    const st = (state.status && state.status.status) || "stopped";
+    const running = st === "ready" || st === "generating" || st === "loading";
+    state.busyPower = true;
+    $("btnPower").disabled = true;
+    $("btnRestart").disabled = true;
+    try {
+      const r = await fetch(running ? "/api/stop" : "/api/start", { method: "POST" });
+      const j = await r.json();
+      if (j.warning) toast(j.warning);
+      else if (!j.ok && j.error) toast(j.error);
+      else toast(running ? "Server stopped" : "Launching llama-server…");
+      if (!running) { state.clientTps = null; state.clientPrefill = null; }
+      await pollStatus();
+      await pollLog();
+      await loadLocalModels();
+    } catch {
+      toast("Could not reach Forge backend");
+    } finally {
+      state.busyPower = false;
+      $("btnPower").disabled = false;
+      $("btnRestart").disabled = false;
+    }
+  }
+
+  async function restartServer() {
+    if (state.busyPower) return;
+    state.busyPower = true;
+    $("btnPower").disabled = true;
+    $("btnRestart").disabled = true;
+    toast("Restarting llama-server…");
+    try {
+      const r = await fetch("/api/restart", { method: "POST" });
+      const j = await r.json();
+      if (j.warning) toast(j.warning);
+      else if (!j.ok && j.error) toast(j.error);
+      else toast("Server restarting with updated configuration");
+      state.clientTps = null;
+      state.clientPrefill = null;
+      await pollStatus();
+      await pollLog();
+      await loadLocalModels();
+    } catch {
+      toast("Restart request failed");
+    } finally {
+      state.busyPower = false;
+      $("btnPower").disabled = false;
+      $("btnRestart").disabled = false;
+    }
+  }
+
+  /* ---------- Presets & Two-Way Flag Studio ---------- */
+  function readFlagVal(flags, regex) {
+    const m = flags.match(regex);
+    return m ? m[1] : "";
+  }
+
+  function upsertFlag(flags, pattern, replacement) {
+    if (pattern.test(flags)) {
+      return flags.replace(pattern, (m, prefix) => (replacement ? `${prefix}${replacement}` : "")).replace(/\s{2,}/g, " ").trim();
+    }
+    return replacement ? `${flags.trim()} ${replacement}`.trim() : flags.trim();
+  }
+
+  function syncControlsFromFlags(flags) {
+    const ctx = readFlagVal(flags, /(?:^|\s)(?:-c|--ctx-size)\s+(\d+)/);
+    const port = readFlagVal(flags, /(?:^|\s)(?:--port|-p)\s+(\d+)/);
+    const ngl = readFlagVal(flags, /(?:^|\s)(?:-ngl|--n-gpu-layers)\s+(\d+)/);
+    const ncmoe = readFlagVal(flags, /(?:^|\s)(?:-ncmoe|--n-cpu-moe)\s+(\d+)/);
+    const t = readFlagVal(flags, /(?:^|\s)(?:-t|--threads)\s+(\d+)/);
+    const tb = readFlagVal(flags, /(?:^|\s)(?:-tb|--threads-batch)\s+(\d+)/);
+    const kv = readFlagVal(flags, /(?:^|\s)(?:-ctk|--cache-type-k)\s+(\S+)/);
+    const temp = readFlagVal(flags, /(?:^|\s)--temp\s+([0-9.]+)/);
+    const topP = readFlagVal(flags, /(?:^|\s)--top-p\s+([0-9.]+)/);
+    const topK = readFlagVal(flags, /(?:^|\s)--top-k\s+(\d+)/);
+
+    $("tuneCtx").value = ctx;
+    $("tunePort").value = port || "9931";
+    $("tuneNgl").value = ngl;
+    $("tuneNcmoe").value = ncmoe;
+    $("tuneT").value = t;
+    $("tuneTb").value = tb;
+    $("tuneKv").value = kv;
+    $("tuneTemp").value = temp;
+    $("tuneTopP").value = topP;
+    $("tuneTopK").value = topK;
+
+    [...$("ctxChips").children].forEach((b) => { b.classList.toggle("active", b.dataset.ctx === ctx); });
+  }
+
+  function applyTunerChange(kind, val) {
+    let f = $("cfgFlags").value;
+    const v = String(val || "").trim();
+    if (kind === "ctx") f = upsertFlag(f, /(^|\s)(?:-c|--ctx-size)\s+\d+/, v ? `-c ${v}` : "");
+    else if (kind === "port") f = upsertFlag(f, /(^|\s)(?:--port|-p)\s+\d+/, v ? `--port ${v}` : "");
+    else if (kind === "ngl") f = upsertFlag(f, /(^|\s)(?:-ngl|--n-gpu-layers)\s+\d+/, v ? `-ngl ${v}` : "");
+    else if (kind === "ncmoe") f = upsertFlag(f, /(^|\s)(?:-ncmoe|--n-cpu-moe)\s+\d+/, v ? `-ncmoe ${v}` : "");
+    else if (kind === "t") f = upsertFlag(f, /(^|\s)(?:-t|--threads)\s+\d+/, v ? `-t ${v}` : "");
+    else if (kind === "tb") f = upsertFlag(f, /(^|\s)(?:-tb|--threads-batch)\s+\d+/, v ? `-tb ${v}` : "");
+    else if (kind === "kv") {
+      f = upsertFlag(f, /(^|\s)(?:-ctk|--cache-type-k)\s+\S+/, v ? `-ctk ${v}` : "");
+      f = upsertFlag(f, /(^|\s)(?:-ctv|--cache-type-v)\s+\S+/, v ? `-ctv ${v}` : "");
+    } else if (kind === "temp") f = upsertFlag(f, /(^|\s)--temp\s+[0-9.]+/, v ? `--temp ${v}` : "");
+    else if (kind === "topP") f = upsertFlag(f, /(^|\s)--top-p\s+[0-9.]+/, v ? `--top-p ${v}` : "");
+    else if (kind === "topK") f = upsertFlag(f, /(^|\s)--top-k\s+\d+/, v ? `--top-k ${v}` : "");
+    $("cfgFlags").value = f;
+    syncControlsFromFlags(f);
+    markConfigDirty(true);
+  }
+
+  function markConfigDirty(dirty) {
+    state.configDirty = dirty;
+    $("dotConfigDirty").classList.toggle("hidden", !dirty);
+  }
+
+  async function loadConfig() {
+    try {
+      const r = await fetch("/api/config", { cache: "no-store" });
+      const j = await r.json();
+      state.config = j;
+      state.presets = toArr(j.presets);
+      state.selectedPresetId = j.activePreset || (state.presets[0] && state.presets[0].id) || "";
+
+      $("cfgExe").value = j.llamaServer || "";
+      $("cfgDir").value = j.modelDir || "";
+      $("cfgFlags").value = j.flags || "";
+      syncControlsFromFlags(j.flags || "");
+      updatePathBadges(j.llamaServerExists, j.modelDirExists);
+      renderPresetDropdown();
+      renderPresetCards();
+      markConfigDirty(false);
+    } catch {}
+  }
+
+  function updatePathBadges(exeOk, dirOk) {
+    const be = $("badgeExePath");
+    be.textContent = exeOk ? "✓ Found" : "✗ Missing";
+    be.className = "path-badge " + (exeOk ? "ok" : "bad");
+    const bd = $("badgeDirPath");
+    bd.textContent = dirOk ? "✓ Found" : "✗ Missing";
+    bd.className = "path-badge " + (dirOk ? "ok" : "bad");
+  }
+
+  function renderPresetDropdown() {
+    const sel = $("quickPreset");
+    sel.innerHTML = "";
+    state.presets.forEach((p) => {
+      const opt = document.createElement("option");
+      opt.value = p.id;
+      opt.textContent = p.name + (p.available === false ? " (missing)" : "");
+      opt.disabled = p.available === false;
+      if (p.id === state.selectedPresetId) opt.selected = true;
+      sel.appendChild(opt);
+    });
+  }
+
+  function renderPresetCards() {
+    const box = $("presetCards");
+    box.innerHTML = "";
+    state.presets.forEach((p) => {
+      const card = document.createElement("button");
+      card.type = "button";
+      card.className = "preset-card" + (p.id === state.selectedPresetId ? " selected" : "");
+      card.disabled = p.available === false;
+      card.innerHTML = `
+        <div class="pc-top">
+          <span class="pc-name">${escHtml(p.name)}</span>
+          <span class="pc-status ${p.available ? "ok" : "missing"}">${p.available ? "Ready" : "Missing"}</span>
+        </div>
+        <div class="pc-sub">${escHtml(p.subtitle || "")}</div>
+        <div class="pc-tags">
+          ${p.badge ? `<span class="pc-tag">${escHtml(p.badge)}</span>` : ""}
+          ${p.sizeGB ? `<span class="pc-tag">${p.sizeGB} GB</span>` : ""}
+          ${p.context ? `<span class="pc-tag">${Math.round(p.context / 1000)}K ctx</span>` : ""}
+          ${p.vision ? `<span class="pc-tag">Vision</span>` : ""}
+        </div>
+      `;
+      card.onclick = () => {
+        state.selectedPresetId = p.id;
+        $("cfgFlags").value = p.flags;
+        syncControlsFromFlags(p.flags);
+        renderPresetCards();
+        renderPresetDropdown();
+        markConfigDirty(true);
+      };
+      box.appendChild(card);
+    });
+  }
+
+  async function saveConfig(andRestart) {
+    const flags = $("cfgFlags").value.trim();
+    const portNum = parseInt($("tunePort").value, 10) || 9931;
+    const body = {
+      llamaServer: $("cfgExe").value.trim(),
+      modelDir: $("cfgDir").value.trim(),
+      flags,
+      serverPort: portNum,
+      activePreset: state.selectedPresetId || ""
+    };
+    try {
+      const r = await fetch("/api/config", {
+        method: "POST",
+        headers: { "Content-Type": "application/json; charset=utf-8" },
+        body: JSON.stringify(body)
+      });
+      const j = await r.json();
+      if (!j.ok) { toast(j.error || "Save failed"); return false; }
+      updatePathBadges(j.llamaServerExists, j.modelDirExists);
+      markConfigDirty(false);
+      await pollStatus();
+      if (andRestart) await restartServer();
+      else toast("Configuration saved");
+      return true;
+    } catch {
+      toast("Failed to save configuration");
+      return false;
+    }
+  }
+
+  /* ---------- Benchmark & Playground ---------- */
+  function renderSimpleMarkdown(text) {
+    const escaped = escHtml(text);
+    const withBlocks = escaped.replace(/```(\w*)\n([\s\S]*?)```/g, (_, lang, code) => `<pre><code>${code}</code></pre>`);
+    return withBlocks.replace(/`([^`\n]+)`/g, "<code>$1</code>");
+  }
+
+  async function runBenchPrompt(promptText) {
+    const s = state.status || {};
+    if (s.status !== "ready" && s.status !== "generating") {
+      toast("Launch llama-server first to run a benchmark");
+      return;
+    }
+    if (state.benchAbort) {
+      state.benchAbort.abort();
+      state.benchAbort = null;
+      return;
+    }
+    const prompt = (promptText || "").trim();
+    if (!prompt) return;
+
+    const port = s.port || 9931;
+    const model = s.model || "local";
+    const maxTokens = parseInt($("benchMaxTok").value, 10) || 256;
+
+    const controller = new AbortController();
+    state.benchAbort = controller;
+    state.benchRunning = true;
+    $("dotBenchLive").classList.remove("hidden");
+    $("btnBenchSend").textContent = "Stop";
+    $("btnBenchSend").classList.add("stop");
+    $("benchEmpty").classList.add("hidden");
+    $("benchThinkBox").classList.add("hidden");
+    $("benchThinkText").textContent = "";
+    $("benchAnswer").classList.remove("hidden");
+    $("benchAnswer").textContent = "";
+
+    $("bTtft").textContent = "…";
+    $("bPrefill").textContent = "…";
+    $("bDecode").textContent = "…";
+    $("bTokens").textContent = "0";
+    $("bElapsed").textContent = "0.0s";
+
+    const tStart = performance.now();
+    let tFirst = null;
+    let answerBuf = "";
+    let thinkBuf = "";
+    let inThinkTag = false;
+    let chunkCount = 0;
+    let serverTimings = null;
+    let completionTokens = 0;
+
+    try {
+      const resp = await fetch(`http://127.0.0.1:${port}/v1/chat/completions`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        signal: controller.signal,
+        body: JSON.stringify({
+          model,
+          messages: [{ role: "user", content: prompt }],
+          max_tokens: maxTokens,
+          stream: true,
+          stream_options: { include_usage: true },
+          timings_per_token: true
+        })
+      });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+
+      const reader = resp.body.getReader();
+      const decoder = new TextDecoder("utf-8");
+      let pending = "";
+
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        pending += decoder.decode(value, { stream: true });
+        const lines = pending.split("\n");
+        pending = lines.pop() || "";
+
+        for (const rawLine of lines) {
+          const line = rawLine.trim();
+          if (!line.startsWith("data:")) continue;
+          const payload = line.slice(5).trim();
+          if (payload === "[DONE]") continue;
+          let obj;
+          try { obj = JSON.parse(payload); } catch { continue; }
+
+          if (obj.timings) serverTimings = obj.timings;
+          if (obj.usage && obj.usage.completion_tokens) completionTokens = obj.usage.completion_tokens;
+
+          const choice = obj.choices && obj.choices[0];
+          const delta = choice && choice.delta;
+          if (!delta) continue;
+
+          const now = performance.now();
+          if (delta.reasoning_content) {
+            if (tFirst === null) { tFirst = now; $("bTtft").textContent = `${Math.round(tFirst - tStart)} ms`; }
+            chunkCount++;
+            thinkBuf += delta.reasoning_content;
+            $("benchThinkBox").classList.remove("hidden");
+            $("benchThinkText").textContent = thinkBuf;
+          }
+
+          if (delta.content) {
+            if (tFirst === null) { tFirst = now; $("bTtft").textContent = `${Math.round(tFirst - tStart)} ms`; }
+            chunkCount++;
+            let piece = delta.content;
+            if (piece.includes("<think>")) { inThinkTag = true; piece = piece.replace("<think>", ""); }
+            if (piece.includes("</think>")) {
+              const parts = piece.split("</think>");
+              thinkBuf += parts[0];
+              inThinkTag = false;
+              piece = parts.slice(1).join("");
+            }
+            if (inThinkTag) {
+              thinkBuf += piece;
+              $("benchThinkBox").classList.remove("hidden");
+              $("benchThinkText").textContent = thinkBuf;
+            } else if (piece) {
+              answerBuf += piece;
+              $("benchAnswer").innerHTML = renderSimpleMarkdown(answerBuf);
+            }
+          }
+
+          const elapsedSec = (now - tStart) / 1000;
+          const genSec = tFirst !== null ? Math.max(0.05, (now - tFirst) / 1000) : 0;
+          const tokCount = (serverTimings && serverTimings.predicted_n) || completionTokens || chunkCount;
+          const decTps = (serverTimings && serverTimings.predicted_per_second) || (genSec > 0 ? tokCount / genSec : 0);
+          const preTps = (serverTimings && serverTimings.prompt_per_second) || 0;
+
+          $("bTokens").textContent = `${tokCount} tok`;
+          $("bElapsed").textContent = `${elapsedSec.toFixed(2)}s`;
+          if (decTps > 0) $("bDecode").textContent = `${decTps.toFixed(1)} tok/s`;
+          if (preTps > 0) $("bPrefill").textContent = `${preTps.toFixed(1)} tok/s`;
+
+          const outEl = $("benchOutput");
+          outEl.scrollTop = outEl.scrollHeight;
+        }
+      }
+
+      const totalElapsed = (performance.now() - tStart) / 1000;
+      const finalTok = (serverTimings && serverTimings.predicted_n) || completionTokens || chunkCount;
+      const finalDecode = (serverTimings && serverTimings.predicted_per_second) ||
+        (tFirst !== null && totalElapsed > (tFirst - tStart) / 1000 ? finalTok / Math.max(0.05, totalElapsed - (tFirst - tStart) / 1000) : 0);
+      const finalPrefill = (serverTimings && serverTimings.prompt_per_second) || 0;
+
+      if (finalDecode > 0) { $("bDecode").textContent = `${finalDecode.toFixed(1)} tok/s`; state.clientTps = finalDecode; }
+      if (finalPrefill > 0) { $("bPrefill").textContent = `${finalPrefill.toFixed(1)} tok/s`; state.clientPrefill = finalPrefill; }
+      $("bTokens").textContent = `${finalTok} tok`;
+      $("bElapsed").textContent = `${totalElapsed.toFixed(2)}s`;
+
+      if (finalDecode > 0 || finalPrefill > 0) {
+        fetch("/api/client-metrics", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ decodeTps: finalDecode, prefillTps: finalPrefill, tokens: finalTok })
+        }).catch(() => {});
+      }
+    } catch (err) {
+      if (err.name === "AbortError") toast("Stream stopped");
+      else { $("benchAnswer").classList.remove("hidden"); $("benchAnswer").textContent = `Request error: ${err.message}`; }
+    } finally {
+      state.benchAbort = null;
+      state.benchRunning = false;
+      $("dotBenchLive").classList.add("hidden");
+      $("btnBenchSend").textContent = "Run";
+      $("btnBenchSend").classList.remove("stop");
+      pollStatus();
+    }
+  }
+
+  /* ---------- API & Connect ---------- */
+  function updateApiTab(s) {
+    const port = (s && s.port) || 9931;
+    const model = (s && s.model) || "local";
+    const base = `http://127.0.0.1:${port}/v1`;
+    $("apiBaseUrl").textContent = base;
+    $("apiChatUrl").textContent = `${base}/chat/completions`;
+    $("apiModelId").textContent = model;
+    renderSnippet(base, model);
+  }
+
+  function renderSnippet(base, model) {
+    const lang = state.snippetLang;
+    let code = "";
+    if (lang === "curl") {
+      code = `curl ${base}/chat/completions \\
+  -H "Content-Type: application/json" \\
+  -d '{
+    "model": "${model}",
+    "messages": [
+      { "role": "user", "content": "Hello! Summarize your capabilities in one sentence." }
+    ],
+    "temperature": 0.7,
+    "stream": true
+  }'`;
+    } else if (lang === "python") {
+      code = `from openai import OpenAI
+
+client = OpenAI(
+    base_url="${base}",
+    api_key="sk-local",
+)
+
+stream = client.chat.completions.create(
+    model="${model}",
+    messages=[{"role": "user", "content": "Write a haiku about local GPUs."}],
+    stream=True,
+)
+
+for chunk in stream:
+    delta = chunk.choices[0].delta.content
+    if delta:
+        print(delta, end="", flush=True)`;
+    } else if (lang === "node") {
+      code = `import OpenAI from "openai";
+
+const client = new OpenAI({
+  baseURL: "${base}",
+  apiKey: "sk-local",
+});
+
+const response = await client.chat.completions.create({
+  model: "${model}",
+  messages: [{ role: "user", content: "Hello from Node.js!" }],
+});
+
+console.log(response.choices[0].message.content);`;
+    } else {
+      code = `// OpenAI-compatible client settings (Cursor, Continue, Cline, Open WebUI)
+{
+  "provider": "openai-compatible",
+  "baseUrl": "${base}",
+  "apiKey": "sk-local",
+  "model": "${model}"
+}`;
+    }
+    $("snippetCode").textContent = code;
+  }
+
+  /* ---------- Tabs & Sub-Tabs ---------- */
+  function switchTab(tab) {
+    state.activeTab = tab;
+    document.querySelectorAll(".wb-tab").forEach((b) => {
+      const on = b.dataset.tab === tab;
+      b.classList.toggle("active", on);
+      b.setAttribute("aria-selected", on ? "true" : "false");
+    });
+    document.querySelectorAll(".wb-pane").forEach((p) => {
+      p.classList.toggle("active", p.id === `pane-${tab}`);
+    });
+    if (tab === "console" && state.autoScroll) {
+      const vp = $("logViewport");
+      vp.scrollTop = vp.scrollHeight;
+    }
+    if (tab === "models") {
+      loadAdvisor();
+      loadLocalModels();
+      pollDownloads();
+      if (state.modelsSub === "hub" && !state.hfLoadedOnce) searchHf("");
+    }
+  }
+
+  function switchModelsSub(sub) {
+    state.modelsSub = sub;
+    $("modelsSubTabs").querySelectorAll(".seg").forEach((b) => b.classList.toggle("active", b.dataset.sub === sub));
+    document.querySelectorAll(".models-subview").forEach((v) => v.classList.toggle("active", v.id === `sub-${sub}`));
+    if (sub === "advisor") loadAdvisor();
+    if (sub === "hub" && !state.hfLoadedOnce) searchHf("");
+    if (sub === "local") loadLocalModels();
+  }
+
+  /* ---------- Wiring ---------- */
+  $("btnPower").onclick = togglePower;
+  $("btnRestart").onclick = restartServer;
+  if ($("btnInstallEngine")) $("btnInstallEngine").onclick = installEngine;
+  $("advCatChips").querySelectorAll(".hf-chip").forEach((c) => {
+    c.onclick = () => {
+      $("advCatChips").querySelectorAll(".hf-chip").forEach((x) => x.classList.toggle("active", x === c));
+      state.advisorCat = c.dataset.cat || "all";
+      renderAdvisor();
+    };
+  });
+  $("chkShowAllAdv").onchange = (e) => { state.advisorShowAll = !!e.target.checked; renderAdvisor(); };
+  $("btnChat").onclick = () => fetch("/api/open-chat", { method: "POST" });
+  $("btnCopyEndpoint").onclick = () => copyText($("endpointText").dataset.full || "http://127.0.0.1:9931/v1", "Endpoint copied");
+  $("btnOpenModels").onclick = () => fetch("/api/open-folder", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ target: "models" }) });
+  $("btnOpenLogs").onclick = () => fetch("/api/open-folder", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ target: "logs" }) });
+  $("btnHelp").onclick = () => $("helpModal").classList.remove("hidden");
+  $("btnCloseHelp").onclick = () => $("helpModal").classList.add("hidden");
+  $("helpModal").onclick = (e) => { if (e.target.id === "helpModal") $("helpModal").classList.add("hidden"); };
+  $("btnMaximizeWb").onclick = () => $("shell").classList.toggle("wb-maximized");
+  $("hdrDlPill").onclick = () => switchTab("models");
+
+  $("quickPreset").onchange = async (e) => {
+    const id = e.target.value;
+    const preset = state.presets.find((p) => p.id === id);
+    if (!preset) return;
+    state.selectedPresetId = id;
+    $("cfgFlags").value = preset.flags;
+    syncControlsFromFlags(preset.flags);
+    renderPresetCards();
+    await saveConfig(false);
+  };
+
+  document.querySelectorAll(".wb-tab").forEach((btn) => { btn.onclick = () => switchTab(btn.dataset.tab); });
+
+  // Models & Hub sub-tabs + actions
+  $("modelsSubTabs").querySelectorAll(".seg").forEach((btn) => { btn.onclick = () => switchModelsSub(btn.dataset.sub); });
+  $("btnRefreshModels").onclick = async () => {
+    await loadLocalModels();
+    await loadConfig();
+    await pollDownloads();
+    if (state.modelsSub === "hub" && state.hfSelectedRepo) await loadHfRepo(state.hfSelectedRepo);
+    toast("Models refreshed");
+  };
+  $("btnClearFinishedDl").onclick = async () => {
+    await fetch("/api/downloads/action", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: "", action: "clear" }) });
+    await pollDownloads();
+  };
+
+  // Delete modal wiring
+  $("btnCloseDelete").onclick = () => $("deleteModal").classList.add("hidden");
+  $("btnCancelDelete").onclick = () => $("deleteModal").classList.add("hidden");
+  $("deleteModal").onclick = (e) => { if (e.target.id === "deleteModal") $("deleteModal").classList.add("hidden"); };
+  $("btnConfirmDelete").onclick = confirmDeleteModel;
+
+  // Token modal wiring
+  $("btnHfToken").onclick = async () => { await loadTokenStatus(); $("tokenModal").classList.remove("hidden"); };
+  $("btnCloseToken").onclick = () => $("tokenModal").classList.add("hidden");
+  $("btnCancelToken").onclick = () => $("tokenModal").classList.add("hidden");
+  $("tokenModal").onclick = (e) => { if (e.target.id === "tokenModal") $("tokenModal").classList.add("hidden"); };
+  $("btnSaveToken").onclick = () => saveHfToken($("hfTokenInput").value.trim());
+  $("btnClearToken").onclick = () => saveHfToken("");
+
+  // HF search & chips
+  $("hfSearchForm").onsubmit = (e) => { e.preventDefault(); searchHf(); };
+  $("hfSort").onchange = () => searchHf();
+  $("hfChips").querySelectorAll(".hf-chip").forEach((chip) => {
+    chip.onclick = () => {
+      $("hfChips").querySelectorAll(".hf-chip").forEach((c) => c.classList.toggle("active", c === chip));
+      $("hfQuery").value = chip.dataset.q || "";
+      state.hfSelectedRepo = null;
+      searchHf(chip.dataset.q || "");
+    };
+  });
+
+  // Console wiring
+  $("logFilters").querySelectorAll(".seg").forEach((btn) => {
+    btn.onclick = () => {
+      state.logFilter = btn.dataset.filter;
+      $("logFilters").querySelectorAll(".seg").forEach((x) => x.classList.toggle("active", x === btn));
+      renderLogs();
+    };
+  });
+  $("logSearch").oninput = (e) => { state.logQuery = e.target.value; renderLogs(); };
+  $("btnCopyLog").onclick = () => copyText(state.logRaw || "", "Console log copied");
+  $("logViewport").addEventListener("scroll", () => {
+    const vp = $("logViewport");
+    const atBottom = vp.scrollHeight - vp.scrollTop - vp.clientHeight < 28;
+    state.autoScroll = atBottom;
+    $("btnJumpBottom").classList.toggle("hidden", atBottom);
+  });
+  $("btnJumpBottom").onclick = () => {
+    state.autoScroll = true;
+    const vp = $("logViewport");
+    vp.scrollTop = vp.scrollHeight;
+    $("btnJumpBottom").classList.add("hidden");
+  };
+
+  // Benchmark wiring
+  document.querySelectorAll("[data-bench]").forEach((btn) => {
+    btn.onclick = () => {
+      const prompt = BENCH_PROMPTS[btn.dataset.bench];
+      if (prompt) { $("benchPrompt").value = prompt; runBenchPrompt(prompt); }
+    };
+  });
+  $("benchForm").onsubmit = (e) => { e.preventDefault(); runBenchPrompt($("benchPrompt").value); };
+  $("btnBenchClear").onclick = () => {
+    if (state.benchAbort) state.benchAbort.abort();
+    $("benchThinkBox").classList.add("hidden");
+    $("benchThinkText").textContent = "";
+    $("benchAnswer").classList.add("hidden");
+    $("benchAnswer").textContent = "";
+    $("benchEmpty").classList.remove("hidden");
+    ["bTtft", "bPrefill", "bDecode", "bTokens", "bElapsed"].forEach((id) => { $(id).textContent = "—"; });
+  };
+
+  // Tuner wiring
+  $("ctxChips").querySelectorAll(".ctx-chip").forEach((chip) => { chip.onclick = () => applyTunerChange("ctx", chip.dataset.ctx); });
+  $("tuneCtx").onchange = (e) => applyTunerChange("ctx", e.target.value);
+  $("tunePort").onchange = (e) => applyTunerChange("port", e.target.value);
+  $("tuneKv").onchange = (e) => applyTunerChange("kv", e.target.value);
+  $("tuneNgl").onchange = (e) => applyTunerChange("ngl", e.target.value);
+  $("tuneNcmoe").onchange = (e) => applyTunerChange("ncmoe", e.target.value);
+  $("tuneT").onchange = (e) => applyTunerChange("t", e.target.value);
+  $("tuneTb").onchange = (e) => applyTunerChange("tb", e.target.value);
+  $("tuneTemp").onchange = (e) => applyTunerChange("temp", e.target.value);
+  $("tuneTopP").onchange = (e) => applyTunerChange("topP", e.target.value);
+  $("tuneTopK").onchange = (e) => applyTunerChange("topK", e.target.value);
+  $("cfgFlags").oninput = () => { syncControlsFromFlags($("cfgFlags").value); markConfigDirty(true); };
+  $("cfgExe").oninput = () => markConfigDirty(true);
+  $("cfgDir").oninput = () => markConfigDirty(true);
+  $("btnRefreshPresets").onclick = async () => { await loadConfig(); await loadLocalModels(); toast("Model directory rescanned"); };
+  $("btnResetPreset").onclick = () => {
+    const p = state.presets.find((x) => x.id === state.selectedPresetId);
+    if (p) { $("cfgFlags").value = p.flags; syncControlsFromFlags(p.flags); markConfigDirty(true); toast("Reset flags to preset default"); }
+  };
+  $("btnCreateShortcut").onclick = async () => {
+    try {
+      const r = await fetch("/api/create-shortcut", { method: "POST" });
+      const j = await r.json();
+      toast(j.ok ? "Created 'ForgeLlama Studio' shortcut on Desktop" : (j.error || "Could not create shortcut"));
+    } catch { toast("Failed to create shortcut"); }
+  };
+  $("btnSaveConfig").onclick = () => saveConfig(false);
+  $("btnSaveRestart").onclick = () => saveConfig(true);
+
+  // API & Connect wiring
+  document.querySelectorAll("[data-copy-target]").forEach((btn) => {
+    btn.onclick = () => {
+      const target = $(btn.dataset.copyTarget);
+      if (target) copyText(target.textContent, "Copied to clipboard");
+    };
+  });
+  $("snippetTabs").querySelectorAll(".seg").forEach((btn) => {
+    btn.onclick = () => {
+      state.snippetLang = btn.dataset.lang;
+      $("snippetTabs").querySelectorAll(".seg").forEach((x) => x.classList.toggle("active", x === btn));
+      updateApiTab(state.status);
+    };
+  });
+  $("btnCopySnippet").onclick = () => copyText($("snippetCode").textContent, "Snippet copied");
+
+  // Keyboard shortcuts
+  document.addEventListener("keydown", (e) => {
+    const tag = (e.target && e.target.tagName) || "";
+    const typing = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
+    if (e.key === "Escape") {
+      $("helpModal").classList.add("hidden");
+      $("deleteModal").classList.add("hidden");
+      $("tokenModal").classList.add("hidden");
+      return;
+    }
+    if ((e.key === "?" || (e.key === "/" && e.shiftKey)) && !typing) {
+      e.preventDefault();
+      $("helpModal").classList.toggle("hidden");
+      return;
+    }
+    if (typing || e.ctrlKey || e.metaKey || e.altKey) return;
+    const k = e.key.toLowerCase();
+    if (k === "l") { e.preventDefault(); togglePower(); }
+    else if (k === "r") { e.preventDefault(); restartServer(); }
+    else if (k === "o") { e.preventDefault(); fetch("/api/open-chat", { method: "POST" }); }
+    else if (k === "c") { e.preventDefault(); copyText($("endpointText").dataset.full || "http://127.0.0.1:9931/v1", "Endpoint copied"); }
+    else if (k === "z") { e.preventDefault(); $("shell").classList.toggle("wb-maximized"); }
+    else if (k === "1") switchTab("console");
+    else if (k === "2") switchTab("models");
+    else if (k === "3") switchTab("bench");
+    else if (k === "4") switchTab("config");
+    else if (k === "5") switchTab("api");
+  });
+
+  /* ---------- Init ---------- */
+  loadConfig().then(() => {
+    pollStatus();
+    pollLog();
+    loadAdvisor();
+    loadLocalModels();
+    pollDownloads();
+    loadTokenStatus();
+  });
+  setInterval(pollStatus, 1000);
+  setInterval(pollLog, 1200);
+  setInterval(() => {
+    const hasActive = state.downloads.some((d) => d.status === "downloading" || d.status === "queued");
+    if (hasActive || state.activeTab === "models") pollDownloads();
+  }, 1000);
+})();

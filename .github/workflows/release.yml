@@ -1,0 +1,141 @@
+name: Build, Test & Release ForgeLlama Studio
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+jobs:
+  test-and-build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.25.x"
+      - name: Generate icons & PE resources
+        run: go run ./cmd/genassets
+      - name: Run Go unit tests
+        run: go test -v ./...
+      - name: Build ForgeLlamaStudio.exe & Setup Wizard
+        shell: pwsh
+        run: ./installer/windows/build-windows.ps1
+      - name: Verify self-test & silent custom-dir installation
+        shell: pwsh
+        run: |
+          go run . --self-test --data-dir="$env:RUNNER_TEMP\ForgeGoRunData"
+          $testInstall = Join-Path $env:RUNNER_TEMP "ForgeLlamaCustomInstall"
+          $testModels  = Join-Path $env:RUNNER_TEMP "ForgeLlamaModels"
+          $sp = Start-Process -FilePath "./dist/ForgeLlama-Studio-Setup.exe" -ArgumentList "--silent --dir=`"$testInstall`" --models-dir=`"$testModels`" --no-shortcuts --no-launch" -Wait -PassThru
+          if ($sp.ExitCode -ne 0) { throw "Setup wizard exited with code $($sp.ExitCode)" }
+          if (-not (Test-Path (Join-Path $testInstall "ForgeLlamaStudio.exe"))) { throw "ForgeLlamaStudio.exe missing after install" }
+          if (-not (Test-Path (Join-Path $testInstall "Uninstall.exe"))) { throw "Uninstall.exe missing after install" }
+          $p = Start-Process -FilePath (Join-Path $testInstall "ForgeLlamaStudio.exe") -ArgumentList "--self-test --data-dir=`"$env:RUNNER_TEMP\ForgeData`"" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "Installed ForgeLlamaStudio.exe --self-test failed with code $($p.ExitCode)" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-dist
+          path: |
+            dist/ForgeLlama-Studio-Setup.exe
+            dist/ForgeLlamaStudio-portable-windows-amd64.exe
+
+  test-and-build-macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.25.x"
+      - name: Generate icon assets
+        run: go run ./cmd/genassets
+      - name: Run Go unit tests on real macOS (Apple Silicon)
+        run: go test -v ./...
+      - name: Package macOS Apple Silicon (arm64) .app & .dmg
+        run: |
+          chmod +x ./installer/macos/package-macos.sh
+          ./installer/macos/package-macos.sh arm64 1.0.0
+      - name: Verify real macOS binary self-test & Metal hardware profiling
+        run: |
+          "./dist/ForgeLlama Studio.app/Contents/MacOS/ForgeLlamaStudio" --self-test --data-dir="$RUNNER_TEMP/forge-macos-data"
+      - name: Package macOS Intel (x64) .app & .dmg
+        run: ./installer/macos/package-macos.sh amd64 1.0.0
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-dist
+          path: |
+            dist/ForgeLlama-Studio-macOS-arm64.dmg
+            dist/ForgeLlama-Studio-macOS-x64.dmg
+
+  test-and-build-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.25.x"
+      - name: Generate icon assets
+        run: go run ./cmd/genassets
+      - name: Run Go unit tests on real Linux
+        run: go test -v ./...
+      - name: Package Linux x64 & ARM64 tarballs
+        run: |
+          chmod +x ./installer/linux/package-linux.sh ./installer/linux/install.sh
+          ./installer/linux/package-linux.sh amd64
+          ./installer/linux/package-linux.sh arm64
+      - name: Verify custom-prefix Linux install & self-test
+        run: |
+          mkdir -p "$RUNNER_TEMP/extract"
+          tar -xzf dist/ForgeLlama-Studio-Linux-x64.tar.gz -C "$RUNNER_TEMP/extract"
+          "$RUNNER_TEMP/extract/forgellama-studio-linux-x64/install.sh" --prefix "$RUNNER_TEMP/custom-forge" --models-dir "$RUNNER_TEMP/custom-models" --yes
+          "$RUNNER_TEMP/custom-forge/forgellama-studio" --self-test --data-dir="$RUNNER_TEMP/forge-linux-data"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-dist
+          path: |
+            dist/ForgeLlama-Studio-Linux-x64.tar.gz
+            dist/ForgeLlama-Studio-Linux-arm64.tar.gz
+
+  release:
+    needs: [test-and-build-windows, test-and-build-macos, test-and-build-linux]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-artifacts
+          merge-multiple: true
+      - name: Create GitHub Release with Windows, macOS & Linux Installers
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-artifacts/* --clobber
+          else
+            gh release create "$TAG" release-artifacts/* \
+              --title "ForgeLlama Studio ${TAG}" \
+              --notes "Native cross-platform releases for Windows (GUI Setup Wizard + Portable), macOS (Apple Silicon & Intel .dmg), and Linux (x64 & ARM64 .tar.gz with custom-prefix installer). Automated tests verified on Windows, macOS, and Ubuntu Linux." \
+              --latest
+          fi
+
+  deploy-pages:
+    needs: [test-and-build-windows, test-and-build-macos, test-and-build-linux]
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: docs
+      - id: deployment
+        uses: actions/deploy-pages@v4

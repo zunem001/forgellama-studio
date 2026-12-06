@@ -1,0 +1,36 @@
+# Local runtime state & secrets (NEVER commit!)
+config.json
+install-defaults.json
+/logs/
+/app-profile/
+/window-profile/
+/engine/
+/dist/
+*.gguf
+*.part
+*.tmp
+*.log
+*.pid
+
+# Compiled binaries & packages
+*.exe
+*.dmg
+*.tar.gz
+*.zip
+*.icns
+*.syso
+forgellama-studio
+ForgeLlamaStudio
+
+# Legacy local prototype scripts & captures
+Qwen4Launcher.ps1
+ForgeLauncher.ps1
+Start-Qwen4Launcher.vbs
+Start-Forge.vbs
+Start Qwen4.bat
+Start Forge Server.bat
+README.txt
+qwen4-launcher.png
+forge-studio.png
+/forgellama.ico
+/assets/

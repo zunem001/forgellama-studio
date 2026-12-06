@@ -1,0 +1,236 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ForgeLlama Studio — Native Local LLM Workstation</title>
+  <style>
+    :root {
+      --bg: #08090c;
+      --surface: #0f1117;
+      --surface-2: #151923;
+      --border: rgba(255,255,255,0.08);
+      --border-strong: rgba(255,255,255,0.16);
+      --text: #eef0f6;
+      --muted: #9aa3b8;
+      --accent: #6366f1;
+      --cyan: #38bdf8;
+      --green: #34d399;
+      --font: "Segoe UI Variable Display", "Inter", system-ui, -apple-system, sans-serif;
+      --mono: "Cascadia Code", "JetBrains Mono", Consolas, monospace;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--font);
+      line-height: 1.55;
+      min-height: 100vh;
+      background-image:
+        radial-gradient(ellipse 70% 45% at 50% 0%, rgba(99,102,241,0.14), transparent 70%),
+        radial-gradient(rgba(255,255,255,0.04) 1px, transparent 1px);
+      background-size: 100% 100%, 24px 24px;
+    }
+    .wrap { max-width: 1040px; margin: 0 auto; padding: 36px 24px 72px; }
+    nav { display: flex; align-items: center; justify-content: space-between; margin-bottom: 58px; }
+    .brand { display: flex; align-items: center; gap: 11px; text-decoration: none; color: var(--text); }
+    .brand svg { width: 32px; height: 32px; }
+    .wordmark { font-weight: 750; letter-spacing: 0.14em; font-size: 14px; }
+    .nav-links { display: flex; gap: 18px; align-items: center; }
+    .nav-links a { color: var(--muted); text-decoration: none; font-size: 13.5px; font-weight: 550; }
+    .nav-links a:hover { color: var(--text); }
+
+    .hero { text-align: center; max-width: 760px; margin: 0 auto 48px; }
+    .pill {
+      display: inline-flex; align-items: center; gap: 7px;
+      padding: 4px 12px; border-radius: 999px;
+      background: rgba(99,102,241,0.12); border: 1px solid rgba(99,102,241,0.3);
+      color: #c7d2fe; font-size: 12px; font-weight: 600; margin-bottom: 18px;
+    }
+    h1 { font-size: clamp(34px, 5.2vw, 54px); font-weight: 750; letter-spacing: -0.035em; line-height: 1.08; margin-bottom: 16px; }
+    h1 span { background: linear-gradient(90deg, #818cf8, #38bdf8); -webkit-background-clip: text; color: transparent; }
+    .lead { font-size: 16.5px; color: var(--muted); max-width: 640px; margin: 0 auto 28px; }
+
+    .cta-row { display: flex; justify-content: center; gap: 12px; flex-wrap: wrap; }
+    .btn {
+      display: inline-flex; align-items: center; gap: 9px;
+      height: 46px; padding: 0 22px; border-radius: 11px;
+      font-size: 14px; font-weight: 650; text-decoration: none;
+      transition: transform 0.12s, filter 0.15s;
+    }
+    .btn:hover { transform: translateY(-1px); filter: brightness(1.06); }
+    .btn-primary {
+      background: linear-gradient(180deg, #6f73ff, #5558e6);
+      color: #fff; box-shadow: 0 10px 28px rgba(85,88,230,0.35);
+    }
+    .btn-secondary {
+      background: var(--surface-2); border: 1px solid var(--border-strong); color: var(--text);
+    }
+    .os-note { margin-top: 12px; font-size: 12.5px; color: var(--muted); font-family: var(--mono); }
+
+    .preview {
+      margin: 0 auto 48px;
+      border-radius: 16px;
+      padding: 8px;
+      background: linear-gradient(180deg, rgba(99,102,241,0.16), rgba(15,17,23,0.9));
+      border: 1px solid var(--border-strong);
+      box-shadow: 0 24px 64px rgba(0,0,0,0.55);
+    }
+    .preview img {
+      display: block;
+      width: 100%;
+      height: auto;
+      border-radius: 10px;
+      border: 1px solid rgba(255,255,255,0.06);
+    }
+
+    .downloads { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; margin-bottom: 48px; }
+    .dl-card {
+      background: var(--surface); border: 1px solid var(--border);
+      border-radius: 14px; padding: 20px; display: flex; flex-direction: column; gap: 10px;
+    }
+    .dl-card.featured { border-color: rgba(99,102,241,0.5); box-shadow: 0 0 0 1px rgba(99,102,241,0.2); }
+    .dl-card h3 { font-size: 16px; font-weight: 650; display: flex; align-items: center; justify-content: space-between; }
+    .dl-card p { font-size: 13px; color: var(--muted); flex: 1; }
+    .dl-links { display: flex; flex-direction: column; gap: 7px; margin-top: 4px; }
+    .dl-link {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 9px 12px; border-radius: 9px; text-decoration: none;
+      background: var(--surface-2); border: 1px solid var(--border);
+      color: var(--text); font-size: 13px; font-weight: 600;
+    }
+    .dl-link:hover { border-color: var(--border-strong); background: #1b2030; }
+    .dl-link small { font-family: var(--mono); font-size: 11px; color: var(--cyan); }
+
+    .features { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+    .feat { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 18px; }
+    .feat h4 { font-size: 14.5px; font-weight: 650; margin-bottom: 6px; }
+    .feat p { font-size: 13px; color: var(--muted); }
+
+    footer { margin-top: 56px; padding-top: 22px; border-top: 1px solid var(--border); display: flex; justify-content: space-between; font-size: 12.5px; color: var(--muted); flex-wrap: wrap; gap: 10px; }
+    footer a { color: var(--muted); text-decoration: none; }
+    @media (max-width: 820px) { .downloads, .features { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <nav>
+      <a class="brand" href="#">
+        <svg viewBox="0 0 28 28" fill="none">
+          <rect x="1" y="1" width="26" height="26" rx="7" fill="#131724" stroke="rgba(255,255,255,0.16)"/>
+          <path d="M14 5.8L21.1 9.9V18.1L14 22.2L6.9 18.1V9.9L14 5.8Z" stroke="#6366f1" stroke-width="1.8" stroke-linejoin="round"/>
+          <circle cx="14" cy="14" r="2.8" fill="#38bdf8"/>
+        </svg>
+        <span class="wordmark">FORGELLAMA STUDIO</span>
+      </a>
+      <div class="nav-links">
+        <a href="#downloads">Downloads</a>
+        <a href="#features">Features</a>
+        <a href="https://github.com/zunem001/forgellama-studio" target="_blank" rel="noopener">GitHub</a>
+        <a href="https://github.com/zunem001/forgellama-studio/releases/latest" target="_blank" rel="noopener">Releases</a>
+      </div>
+    </nav>
+
+    <section class="hero">
+      <div class="pill">v1.0.0 · Native Pure-Go Desktop Workstation · Windows, macOS &amp; Linux</div>
+      <h1>Run Any Local LLM at <span>Bare-Metal Speed.</span></h1>
+      <p class="lead">
+        Zero Electron bloat. Single native installer with custom install directory, automatic Hardware Advisor showing which models run effortlessly on your GPU/RAM, direct resumable Hugging Face downloads, and 1-click official <code>llama.cpp</code> setup.
+      </p>
+      <div class="cta-row">
+        <a class="btn btn-primary" id="primaryCta" href="https://github.com/zunem001/forgellama-studio/releases/latest/download/ForgeLlama-Studio-Setup.exe">
+          Download for Windows (.exe)
+        </a>
+        <a class="btn btn-secondary" href="https://github.com/zunem001/forgellama-studio/releases/latest">All Release Assets</a>
+      </div>
+      <div class="os-note" id="osNote">Choose any installation folder &amp; models directory during setup.</div>
+    </section>
+
+    <section class="preview">
+      <img src="preview.png" alt="ForgeLlama Studio Hardware Advisor and Live Telemetry">
+    </section>
+
+    <section class="downloads" id="downloads">
+      <div class="dl-card" id="cardWin">
+        <h3>Windows <span>x64</span></h3>
+        <p>Single-file GUI Setup Wizard — pick any install folder on any drive, configure your models folder, and get clean Start Menu &amp; Add/Remove Programs integration.</p>
+        <div class="dl-links">
+          <a class="dl-link" href="https://github.com/zunem001/forgellama-studio/releases/latest/download/ForgeLlama-Studio-Setup.exe">
+            <span>Setup Installer</span><small>.exe</small>
+          </a>
+          <a class="dl-link" href="https://github.com/zunem001/forgellama-studio/releases/latest/download/ForgeLlamaStudio-portable-windows-amd64.exe">
+            <span>Portable Executable</span><small>.exe</small>
+          </a>
+        </div>
+      </div>
+
+      <div class="dl-card" id="cardMac">
+        <h3>macOS <span>Apple Silicon &amp; Intel</span></h3>
+        <p>Native <code>ForgeLlama Studio.app</code> bundle with automatic Apple Silicon Metal Unified Memory profiling and 1-click Metal <code>llama-server</code> installation.</p>
+        <div class="dl-links">
+          <a class="dl-link" href="https://github.com/zunem001/forgellama-studio/releases/latest/download/ForgeLlama-Studio-macOS-arm64.dmg">
+            <span>Apple Silicon (M1–M5)</span><small>.dmg</small>
+          </a>
+          <a class="dl-link" href="https://github.com/zunem001/forgellama-studio/releases/latest/download/ForgeLlama-Studio-macOS-x64.dmg">
+            <span>Intel Mac (x64)</span><small>.dmg</small>
+          </a>
+        </div>
+      </div>
+
+      <div class="dl-card" id="cardLin">
+        <h3>Linux <span>x64 &amp; ARM64</span></h3>
+        <p>Static zero-dependency binary with interactive <code>install.sh --prefix /any/path</code> installer, <code>.desktop</code> menu launcher, and CUDA/Vulkan auto-detection.</p>
+        <div class="dl-links">
+          <a class="dl-link" href="https://github.com/zunem001/forgellama-studio/releases/latest/download/ForgeLlama-Studio-Linux-x64.tar.gz">
+            <span>Linux x64</span><small>.tar.gz</small>
+          </a>
+          <a class="dl-link" href="https://github.com/zunem001/forgellama-studio/releases/latest/download/ForgeLlama-Studio-Linux-arm64.tar.gz">
+            <span>Linux ARM64</span><small>.tar.gz</small>
+          </a>
+        </div>
+      </div>
+    </section>
+
+    <section class="features" id="features">
+      <div class="feat">
+        <h4>★ Hardware Advisor</h4>
+        <p>Profiles your GPU VRAM, Apple Silicon Unified Memory, System RAM, and CPU to recommend exact models, quantizations, and estimated tok/s that run smoothly on your rig.</p>
+      </div>
+      <div class="feat">
+        <h4>Direct Hugging Face Hub</h4>
+        <p>Search any GGUF repo or paste a URL, auto-group multi-part shards, attach vision projectors safely, and download at full speed with Pause/Resume support.</p>
+      </div>
+      <div class="feat">
+        <h4>1-Click Engine &amp; Live Telemetry</h4>
+        <p>Auto-installs official <code>llama.cpp</code> binaries on fresh machines, tracks live tok/s, VRAM, thermals, and CPU sparklines, and includes a built-in streaming speed profiler.</p>
+      </div>
+    </section>
+
+    <footer>
+      <span>ForgeLlama Studio — Built in pure Go for upstream llama.cpp</span>
+      <a href="https://github.com/zunem001/forgellama-studio">github.com/zunem001/forgellama-studio</a>
+    </footer>
+  </div>
+  <script>
+    (function () {
+      const ua = navigator.userAgent || "";
+      const cta = document.getElementById("primaryCta");
+      const note = document.getElementById("osNote");
+      const base = "https://github.com/zunem001/forgellama-studio/releases/latest/download/";
+      if (/Mac/i.test(ua)) {
+        cta.href = base + "ForgeLlama-Studio-macOS-arm64.dmg";
+        cta.textContent = "Download for macOS Apple Silicon (.dmg)";
+        note.textContent = "Detected macOS · Drag ForgeLlama Studio.app into /Applications.";
+        document.getElementById("cardMac").classList.add("featured");
+      } else if (/Linux/i.test(ua) && !/Android/i.test(ua)) {
+        cta.href = base + "ForgeLlama-Studio-Linux-x64.tar.gz";
+        cta.textContent = "Download for Linux x64 (.tar.gz)";
+        note.textContent = "Detected Linux · Extract and run ./install.sh --prefix /your/path.";
+        document.getElementById("cardLin").classList.add("featured");
+      } else {
+        document.getElementById("cardWin").classList.add("featured");
+      }
+    })();
+  </script>
+</body>
+</html>

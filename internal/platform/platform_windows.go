@@ -1,0 +1,521 @@
+//go:build windows
+
+package platform
+
+import (
+	"fmt"
+	"math"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+	"unsafe"
+)
+
+var (
+	modKernel32 = syscall.NewLazyDLL("kernel32.dll")
+	modIphlpapi = syscall.NewLazyDLL("iphlpapi.dll")
+	modPsapi    = syscall.NewLazyDLL("psapi.dll")
+	modAdvapi32 = syscall.NewLazyDLL("advapi32.dll")
+	modShell32  = syscall.NewLazyDLL("shell32.dll")
+
+	procGlobalMemoryStatusEx = modKernel32.NewProc("GlobalMemoryStatusEx")
+	procGetSystemTimes       = modKernel32.NewProc("GetSystemTimes")
+	procGetDiskFreeSpaceExW  = modKernel32.NewProc("GetDiskFreeSpaceExW")
+	procGetExtendedTcpTable  = modIphlpapi.NewProc("GetExtendedTcpTable")
+	procGetProcessMemoryInfo = modPsapi.NewProc("GetProcessMemoryInfo")
+	procRegOpenKeyExW        = modAdvapi32.NewProc("RegOpenKeyExW")
+	procRegQueryValueExW     = modAdvapi32.NewProc("RegQueryValueExW")
+	procRegCloseKey          = modAdvapi32.NewProc("RegCloseKey")
+)
+
+type memoryStatusEx struct {
+	Length               uint32
+	MemoryLoad           uint32
+	TotalPhys            uint64
+	AvailPhys            uint64
+	TotalPageFile        uint64
+	AvailPageFile        uint64
+	TotalVirtual         uint64
+	AvailVirtual         uint64
+	AvailExtendedVirtual uint64
+}
+
+type mibTcpRowOwnerPid struct {
+	State      uint32
+	LocalAddr  uint32
+	LocalPort  uint32
+	RemoteAddr uint32
+	RemotePort uint32
+	OwningPid  uint32
+}
+
+type processMemoryCounters struct {
+	CB                         uint32
+	PageFaultCount             uint32
+	PeakWorkingSetSize         uintptr
+	WorkingSetSize             uintptr
+	QuotaPeakPagedPoolUsage    uintptr
+	QuotaPagedPoolUsage        uintptr
+	QuotaPeakNonPagedPoolUsage uintptr
+	QuotaNonPagedPoolUsage     uintptr
+	PagefileUsage              uintptr
+	PeakPagefileUsage          uintptr
+}
+
+var (
+	cpuMu         sync.Mutex
+	prevIdle      uint64
+	prevKernel    uint64
+	prevUser      uint64
+	hasCPUSample  bool
+	cachedCPUName string
+	cachedGPUOnce sync.Once
+	fallbackGPU   string
+	fallbackVRAM  int
+)
+
+func filetimeToU64(ft syscall.Filetime) uint64 {
+	return (uint64(ft.HighDateTime) << 32) | uint64(ft.LowDateTime)
+}
+
+func GetCPUName() string {
+	cpuMu.Lock()
+	if cachedCPUName != "" {
+		v := cachedCPUName
+		cpuMu.Unlock()
+		return v
+	}
+	cpuMu.Unlock()
+
+	subKey, _ := syscall.UTF16PtrFromString(`HARDWARE\DESCRIPTION\System\CentralProcessor\0`)
+	valName, _ := syscall.UTF16PtrFromString("ProcessorNameString")
+	const hkeyLocalMachine = 0x80000002
+	const keyQueryValue = 0x0001
+	var hKey uintptr
+	r, _, _ := procRegOpenKeyExW.Call(hkeyLocalMachine, uintptr(unsafe.Pointer(subKey)), 0, keyQueryValue, uintptr(unsafe.Pointer(&hKey)))
+	name := ""
+	if r == 0 {
+		defer procRegCloseKey.Call(hKey)
+		var buf [256]uint16
+		var sz uint32 = uint32(len(buf) * 2)
+		var typ uint32
+		r2, _, _ := procRegQueryValueExW.Call(hKey, uintptr(unsafe.Pointer(valName)), 0, uintptr(unsafe.Pointer(&typ)), uintptr(unsafe.Pointer(&buf[0])), uintptr(unsafe.Pointer(&sz)))
+		if r2 == 0 {
+			name = syscall.UTF16ToString(buf[:])
+		}
+	}
+	clean := CleanCPUName(name)
+	cpuMu.Lock()
+	cachedCPUName = clean
+	cpuMu.Unlock()
+	return clean
+}
+
+func GetCPUPercent() float64 {
+	var idle, kernel, user syscall.Filetime
+	r, _, _ := procGetSystemTimes.Call(uintptr(unsafe.Pointer(&idle)), uintptr(unsafe.Pointer(&kernel)), uintptr(unsafe.Pointer(&user)))
+	if r == 0 {
+		return 0
+	}
+	iNow, kNow, uNow := filetimeToU64(idle), filetimeToU64(kernel), filetimeToU64(user)
+
+	cpuMu.Lock()
+	defer cpuMu.Unlock()
+	if !hasCPUSample {
+		prevIdle, prevKernel, prevUser = iNow, kNow, uNow
+		hasCPUSample = true
+		return 0
+	}
+	dIdle := iNow - prevIdle
+	dKernel := kNow - prevKernel
+	dUser := uNow - prevUser
+	prevIdle, prevKernel, prevUser = iNow, kNow, uNow
+	dSys := dKernel + dUser
+	if dSys == 0 {
+		return 0
+	}
+	var dBusy uint64
+	if dSys > dIdle {
+		dBusy = dSys - dIdle
+	}
+	pct := (100.0 * float64(dBusy)) / float64(dSys)
+	if pct < 0 {
+		pct = 0
+	}
+	if pct > 100 {
+		pct = 100
+	}
+	return math.Round(pct*10) / 10
+}
+
+func GetMemoryGB() (usedGB, totalGB float64) {
+	var m memoryStatusEx
+	m.Length = uint32(unsafe.Sizeof(m))
+	r, _, _ := procGlobalMemoryStatusEx.Call(uintptr(unsafe.Pointer(&m)))
+	if r == 0 {
+		return 0, 0
+	}
+	totalGB = math.Round((float64(m.TotalPhys)/1073741824.0)*100) / 100
+	usedGB = math.Round((float64(m.TotalPhys-m.AvailPhys)/1073741824.0)*100) / 100
+	return usedGB, totalGB
+}
+
+func GetDiskSpace(dir string) DiskSpace {
+	p := dir
+	if p == "" {
+		p = `C:\`
+	}
+	vol := filepath.VolumeName(p)
+	if vol != "" {
+		p = vol + `\`
+	}
+	ptr, err := syscall.UTF16PtrFromString(p)
+	if err != nil {
+		return DiskSpace{Drive: vol}
+	}
+	var freeAvail, totalBytes, totalFree uint64
+	r, _, _ := procGetDiskFreeSpaceExW.Call(
+		uintptr(unsafe.Pointer(ptr)),
+		uintptr(unsafe.Pointer(&freeAvail)),
+		uintptr(unsafe.Pointer(&totalBytes)),
+		uintptr(unsafe.Pointer(&totalFree)),
+	)
+	if r == 0 {
+		return DiskSpace{Drive: vol}
+	}
+	return DiskSpace{
+		Drive:       ShortModelDirDrive(dir),
+		FreeBytes:   freeAvail,
+		TotalBytes:  totalBytes,
+		DiskFreeGB:  math.Round((float64(freeAvail)/1073741824.0)*100) / 100,
+		DiskTotalGB: math.Round((float64(totalBytes)/1073741824.0)*100) / 100,
+	}
+}
+
+func GetTCPPortPID(port int) int {
+	var size uint32
+	const afInet = 2
+	const tcpTableOwnerPidListener = 3
+	procGetExtendedTcpTable.Call(0, uintptr(unsafe.Pointer(&size)), 1, afInet, tcpTableOwnerPidListener, 0)
+	if size == 0 {
+		return 0
+	}
+	buf := make([]byte, size)
+	ret, _, _ := procGetExtendedTcpTable.Call(uintptr(unsafe.Pointer(&buf[0])), uintptr(unsafe.Pointer(&size)), 1, afInet, tcpTableOwnerPidListener, 0)
+	if ret != 0 || len(buf) < 4 {
+		return 0
+	}
+	count := int(*(*uint32)(unsafe.Pointer(&buf[0])))
+	rowSize := int(unsafe.Sizeof(mibTcpRowOwnerPid{}))
+	for i := 0; i < count; i++ {
+		off := 4 + i*rowSize
+		if off+rowSize > len(buf) {
+			break
+		}
+		row := (*mibTcpRowOwnerPid)(unsafe.Pointer(&buf[off]))
+		localPort := int(((row.LocalPort & 0xFF) << 8) | ((row.LocalPort >> 8) & 0xFF))
+		if localPort == port {
+			return int(row.OwningPid)
+		}
+	}
+	return 0
+}
+
+func GetProcessStats(pid int) ProcessStats {
+	if pid <= 0 {
+		return ProcessStats{}
+	}
+	const procQueryLimitedInfo = 0x1000
+	const procVMRead = 0x0010
+	h, err := syscall.OpenProcess(procQueryLimitedInfo|procVMRead, false, uint32(pid))
+	if err != nil {
+		h, err = syscall.OpenProcess(procQueryLimitedInfo, false, uint32(pid))
+		if err != nil {
+			return ProcessStats{}
+		}
+	}
+	defer syscall.CloseHandle(h)
+
+	var exitCode uint32
+	if err := syscall.GetExitCodeProcess(h, &exitCode); err == nil && exitCode != 259 {
+		return ProcessStats{Alive: false}
+	}
+
+	ps := ProcessStats{Alive: true}
+	var ct, et, kt, ut syscall.Filetime
+	if err := syscall.GetProcessTimes(h, &ct, &et, &kt, &ut); err == nil {
+		start := time.Unix(0, ct.Nanoseconds())
+		sec := int(time.Since(start).Seconds())
+		if sec < 0 {
+			sec = 0
+		}
+		ps.UptimeSec = sec
+	}
+
+	var pmc processMemoryCounters
+	pmc.CB = uint32(unsafe.Sizeof(pmc))
+	r, _, _ := procGetProcessMemoryInfo.Call(uintptr(h), uintptr(unsafe.Pointer(&pmc)), uintptr(pmc.CB))
+	if r != 0 {
+		ps.RAMGB = math.Round((float64(pmc.WorkingSetSize)/1073741824.0)*100) / 100
+	}
+	return ps
+}
+
+var (
+	cmdCacheMu  sync.Mutex
+	cmdCachePID int
+	cmdCacheVal string
+)
+
+func GetProcessCommandLine(pid int) string {
+	if pid <= 0 {
+		return ""
+	}
+	cmdCacheMu.Lock()
+	if cmdCachePID == pid && cmdCacheVal != "" {
+		v := cmdCacheVal
+		cmdCacheMu.Unlock()
+		return v
+	}
+	cmdCacheMu.Unlock()
+
+	cmd := exec.Command("powershell.exe", "-NoProfile", "-WindowStyle", "Hidden", "-Command",
+		fmt.Sprintf("(Get-CimInstance Win32_Process -Filter 'ProcessId = %d' -ErrorAction SilentlyContinue).CommandLine", pid))
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	out, err := cmd.Output()
+	if err != nil {
+		return ""
+	}
+	res := strings.TrimSpace(string(out))
+	cmdCacheMu.Lock()
+	cmdCachePID = pid
+	cmdCacheVal = res
+	cmdCacheMu.Unlock()
+	return res
+}
+
+func GetProcessName(pid int) string {
+	if pid <= 0 {
+		return ""
+	}
+	cmd := exec.Command("powershell.exe", "-NoProfile", "-WindowStyle", "Hidden", "-Command",
+		fmt.Sprintf("(Get-Process -Id %d -ErrorAction SilentlyContinue).ProcessName", pid))
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	out, err := cmd.Output()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func DetectFallbackGPU() (name string, vramMiB int, backend string) {
+	cachedGPUOnce.Do(func() {
+		cmd := exec.Command("powershell.exe", "-NoProfile", "-WindowStyle", "Hidden", "-Command",
+			`Get-CimInstance Win32_VideoController | Where-Object { $_.Name -notmatch 'Parsec|Microsoft Basic|Virtual' } | Sort-Object AdapterRAM -Descending | Select-Object -First 1 | ForEach-Object { "$($_.Name)|$([math]::Round($_.AdapterRAM/1MB))" }`)
+		cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+		if out, err := cmd.Output(); err == nil {
+			parts := strings.Split(strings.TrimSpace(string(out)), "|")
+			if len(parts) >= 2 {
+				fallbackGPU = strings.TrimSpace(parts[0])
+				if v, err := strconv.Atoi(strings.TrimSpace(parts[1])); err == nil {
+					fallbackVRAM = v
+				}
+			}
+		}
+	})
+	if fallbackGPU == "" {
+		return "", 0, "cpu"
+	}
+	low := strings.ToLower(fallbackGPU)
+	if strings.Contains(low, "nvidia") {
+		return fallbackGPU, fallbackVRAM, "cuda"
+	}
+	if strings.Contains(low, "amd") || strings.Contains(low, "radeon") || strings.Contains(low, "intel") {
+		return fallbackGPU, fallbackVRAM, "vulkan"
+	}
+	return fallbackGPU, fallbackVRAM, "cpu"
+}
+
+func StartLoggedProcess(exePath, args, workDir, logPath string) (int, error) {
+	if err := os.MkdirAll(filepath.Dir(logPath), 0755); err != nil {
+		return 0, err
+	}
+	logPtr, err := syscall.UTF16PtrFromString(logPath)
+	if err != nil {
+		return 0, err
+	}
+	sa := syscall.SecurityAttributes{
+		Length:        uint32(unsafe.Sizeof(syscall.SecurityAttributes{})),
+		InheritHandle: 1,
+	}
+	const fileAppendData = 0x00000004
+	const synchronize = 0x00100000
+	hLog, err := syscall.CreateFile(
+		logPtr,
+		fileAppendData|synchronize,
+		syscall.FILE_SHARE_READ|syscall.FILE_SHARE_WRITE|syscall.FILE_SHARE_DELETE,
+		&sa,
+		syscall.OPEN_ALWAYS,
+		syscall.FILE_ATTRIBUTE_NORMAL,
+		0,
+	)
+	if err != nil {
+		return 0, fmt.Errorf("failed to open log handle %s: %w", logPath, err)
+	}
+	defer syscall.CloseHandle(hLog)
+
+	// Inherit metrics + ANSI-free log env vars into child llama-server
+	prevNoColor, hadNoColor := os.LookupEnv("NO_COLOR")
+	prevColors, hadColors := os.LookupEnv("LLAMA_ARG_LOG_COLORS")
+	prevMetrics, hadMetrics := os.LookupEnv("LLAMA_ARG_ENDPOINT_METRICS")
+	_ = os.Setenv("NO_COLOR", "1")
+	_ = os.Setenv("LLAMA_ARG_LOG_COLORS", "off")
+	_ = os.Setenv("LLAMA_ARG_ENDPOINT_METRICS", "1")
+	defer func() {
+		restoreEnv("NO_COLOR", prevNoColor, hadNoColor)
+		restoreEnv("LLAMA_ARG_LOG_COLORS", prevColors, hadColors)
+		restoreEnv("LLAMA_ARG_ENDPOINT_METRICS", prevMetrics, hadMetrics)
+	}()
+
+	cmdStr := fmt.Sprintf(`"%s" %s`, exePath, strings.TrimSpace(args))
+	appPtr, err := syscall.UTF16PtrFromString(exePath)
+	if err != nil {
+		return 0, err
+	}
+	cmdSlice, err := syscall.UTF16FromString(cmdStr)
+	if err != nil {
+		return 0, err
+	}
+	dirPtr, err := syscall.UTF16PtrFromString(workDir)
+	if err != nil {
+		return 0, err
+	}
+
+	var si syscall.StartupInfo
+	si.Cb = uint32(unsafe.Sizeof(si))
+	si.Flags = syscall.STARTF_USESHOWWINDOW | syscall.STARTF_USESTDHANDLES
+	si.ShowWindow = syscall.SW_HIDE
+	si.StdOutput = hLog
+	si.StdErr = hLog
+
+	var pi syscall.ProcessInformation
+	const createNoWindow = 0x08000000
+	err = syscall.CreateProcess(
+		appPtr,
+		&cmdSlice[0],
+		nil,
+		nil,
+		true,
+		createNoWindow,
+		nil,
+		dirPtr,
+		&si,
+		&pi,
+	)
+	if err != nil {
+		return 0, fmt.Errorf("CreateProcess failed for %s: %w", exePath, err)
+	}
+	_ = syscall.CloseHandle(pi.Thread)
+	_ = syscall.CloseHandle(pi.Process)
+	return int(pi.ProcessId), nil
+}
+
+func restoreEnv(k, v string, existed bool) {
+	if existed {
+		_ = os.Setenv(k, v)
+	} else {
+		_ = os.Unsetenv(k)
+	}
+}
+
+func StopPID(pid int) error {
+	if pid <= 0 {
+		return nil
+	}
+	p, err := os.FindProcess(pid)
+	if err != nil {
+		return err
+	}
+	return p.Kill()
+}
+
+func FindChromiumBrowser() string {
+	var roots []string
+	for _, env := range []string{"ProgramW6432", "ProgramFiles", "ProgramFiles(x86)"} {
+		if v := os.Getenv(env); v != "" {
+			roots = append(roots, v)
+		}
+	}
+	relPaths := []string{
+		`Microsoft\Edge\Application\msedge.exe`,
+		`Google\Chrome\Application\chrome.exe`,
+		`BraveSoftware\Brave-Browser\Application\brave.exe`,
+	}
+	for _, r := range roots {
+		for _, rel := range relPaths {
+			full := filepath.Join(r, rel)
+			if st, err := os.Stat(full); err == nil && !st.IsDir() {
+				return full
+			}
+		}
+	}
+	return ""
+}
+
+func OpenURL(u string) error {
+	cmd := exec.Command("rundll32", "url.dll,FileProtocolHandler", u)
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	return cmd.Start()
+}
+
+func OpenFolder(dir string) error {
+	cmd := exec.Command("explorer.exe", dir)
+	return cmd.Start()
+}
+
+func CreateDesktopShortcut(exePath, iconPath string) (string, error) {
+	psScript := fmt.Sprintf(`
+$desk = [Environment]::GetFolderPath('Desktop')
+$lnk = Join-Path $desk 'ForgeLlama Studio.lnk'
+$sh = New-Object -ComObject WScript.Shell
+$sc = $sh.CreateShortcut($lnk)
+$sc.TargetPath = '%s'
+$sc.WorkingDirectory = '%s'
+$sc.Description = 'ForgeLlama Studio — Native Local LLM Workstation'
+if (Test-Path '%s') { $sc.IconLocation = '%s,0' }
+$sc.Save()
+Write-Output $lnk
+`, strings.ReplaceAll(exePath, "'", "''"),
+		strings.ReplaceAll(filepath.Dir(exePath), "'", "''"),
+		strings.ReplaceAll(iconPath, "'", "''"),
+		strings.ReplaceAll(iconPath, "'", "''"))
+	cmd := exec.Command("powershell.exe", "-NoProfile", "-WindowStyle", "Hidden", "-Command", psScript)
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return "", fmt.Errorf("%s: %w", strings.TrimSpace(string(out)), err)
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
+func BaseSystemSpecs() SystemSpecs {
+	used, tot := GetMemoryGB()
+	return SystemSpecs{
+		OS:         runtime.GOOS,
+		Arch:       runtime.GOARCH,
+		CPUName:    GetCPUName(),
+		CPUCores:   runtime.NumCPU(),
+		CPUUtil:    GetCPUPercent(),
+		RAMUsedGB:  used,
+		RAMTotalGB: tot,
+		GPUBackend: "cpu",
+		GPUTempC:   -1,
+		GPUPowerW:  -1,
+	}
+}

@@ -1,0 +1,699 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ForgeLlama Studio — Local LLM Workstation</title>
+  <link rel="icon" href="/assets/forgellama.ico">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body data-state="stopped">
+  <div class="bg-grid" aria-hidden="true"></div>
+  <div class="bg-wash" aria-hidden="true"></div>
+
+  <div class="shell" id="shell">
+    <!-- Top Header Bar -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 28 28" fill="none">
+            <rect x="1" y="1" width="26" height="26" rx="7" fill="url(#fgBg)" stroke="rgba(255,255,255,0.14)"/>
+            <path d="M14 5.8L21.1 9.9V18.1L14 22.2L6.9 18.1V9.9L14 5.8Z" stroke="url(#fgStroke)" stroke-width="1.7" stroke-linejoin="round"/>
+            <path d="M14 5.8V14M21.1 18.1L14 14M6.9 18.1L14 14" stroke="rgba(224,231,255,0.45)" stroke-width="1.2" stroke-linecap="round"/>
+            <circle cx="14" cy="14" r="2.75" fill="var(--state-color)"/>
+            <defs>
+              <linearGradient id="fgBg" x1="0" y1="0" x2="28" y2="28" gradientUnits="userSpaceOnUse">
+                <stop stop-color="#191d2b"/>
+                <stop offset="1" stop-color="#0b0e15"/>
+              </linearGradient>
+              <linearGradient id="fgStroke" x1="6.9" y1="5.8" x2="21.1" y2="22.2" gradientUnits="userSpaceOnUse">
+                <stop stop-color="#818cf8"/>
+                <stop offset="1" stop-color="#38bdf8"/>
+              </linearGradient>
+            </defs>
+          </svg>
+        </div>
+        <div class="brand-text">
+          <div class="brand-title">
+            <span class="wordmark">FORGELLAMA</span>
+            <span class="sep">/</span>
+            <span class="subtitle">Studio</span>
+          </div>
+          <div class="brand-meta" id="buildBadge">llama.cpp local engine</div>
+        </div>
+      </div>
+
+      <div class="topbar-center">
+        <div class="preset-switcher" title="Switch active model preset">
+          <span class="ps-label">Preset</span>
+          <select id="quickPreset" aria-label="Active model preset"></select>
+        </div>
+        <button class="dl-header-pill hidden" id="hdrDlPill" title="Active Hugging Face download — click to view">
+          <span class="dl-pulse"></span>
+          <span id="hdrDlText">↓ 0%</span>
+        </button>
+      </div>
+
+      <div class="topbar-right">
+        <div class="endpoint-pill" title="OpenAI-compatible API endpoint">
+          <span class="conn-dot" id="connDot"></span>
+          <code id="endpointText">127.0.0.1:9931/v1</code>
+          <button class="pill-copy" id="btnCopyEndpoint" title="Copy endpoint (C)" aria-label="Copy endpoint">
+            <svg viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+          </button>
+        </div>
+        <button class="icon-btn" id="btnOpenModels" title="Open model directory in Explorer">
+          <svg viewBox="0 0 24 24"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+        </button>
+        <button class="icon-btn" id="btnHelp" title="Keyboard shortcuts (?)">
+          <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- Main Workspace -->
+    <main class="workspace">
+      <!-- Zone 2: Horizontal Command & Status Deck -->
+      <section class="command-deck" id="commandDeck">
+        <div class="deck-main">
+          <div class="deck-left">
+            <div class="status-ring" id="statusRing" data-state="stopped">
+              <svg viewBox="0 0 64 64" class="ring-svg" aria-hidden="true">
+                <circle class="ring-track" cx="32" cy="32" r="27"></circle>
+                <circle class="ring-arc" id="ringArc" cx="32" cy="32" r="27"></circle>
+                <circle class="ring-orbit" cx="32" cy="32" r="27"></circle>
+              </svg>
+              <div class="ring-center" id="ringCenter">
+                <span class="ring-dot"></span>
+              </div>
+            </div>
+
+            <div class="status-info">
+              <div class="status-row">
+                <h1 class="status-title" id="statusTitle">Stopped</h1>
+                <span class="status-badge" id="slotBadge">Standby</span>
+                <span class="meta-inline" id="uptimeInline"></span>
+              </div>
+              <div class="spec-pills" id="specPills"></div>
+            </div>
+          </div>
+
+          <div class="deck-actions">
+            <button class="btn btn-secondary" id="btnChat" title="Open built-in llama-server web UI (O)">
+              <svg viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+              <span>Web Chat</span>
+            </button>
+            <button class="btn btn-secondary hidden" id="btnRestart" title="Restart llama-server (R)">
+              <svg viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+              <span id="btnRestartLabel">Restart</span>
+            </button>
+            <button class="btn btn-primary" id="btnPower" title="Launch or stop llama-server (L)">
+              <svg id="btnPowerIcon" viewBox="0 0 24 24"><polygon points="6 3 20 12 6 21 6 3" fill="currentColor" stroke="none"/></svg>
+              <span id="btnPowerLabel">Launch Server</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Staged Loading Progress Strip -->
+        <div class="load-strip hidden" id="loadStrip">
+          <div class="load-meta">
+            <span class="load-stage" id="loadStage">Initializing</span>
+            <span class="load-msg" id="loadMsg">Starting llama-server process...</span>
+            <span class="load-pct" id="loadPct">0%</span>
+          </div>
+          <div class="load-bar"><div class="load-bar-fill" id="loadBarFill"></div></div>
+          <div class="load-steps" id="loadSteps">
+            <span data-min="10">Headers</span>
+            <span data-min="32">Weights</span>
+            <span data-min="52">GPU Offload</span>
+            <span data-min="70">Vision</span>
+            <span data-min="85">Warmup</span>
+            <span data-min="100">Ready</span>
+          </div>
+        </div>
+
+        <!-- 1-Click Engine Auto-Installer Strip (shown on fresh systems without llama-server) -->
+        <div class="engine-strip hidden" id="engineStrip">
+          <div class="eng-left">
+            <span class="eng-badge">Setup</span>
+            <div class="eng-text">
+              <strong id="engTitle">Local llama.cpp engine not found</strong>
+              <span id="engSub">Install the official GPU-accelerated llama-server binary for your hardware in one click.</span>
+            </div>
+          </div>
+          <div class="eng-right">
+            <div class="eng-prog hidden" id="engProgWrap">
+              <span class="mono" id="engProgText">0%</span>
+              <div class="eng-bar"><i id="engBarFill"></i></div>
+            </div>
+            <button class="btn btn-primary sm" id="btnInstallEngine">Install llama.cpp Engine</button>
+          </div>
+        </div>
+
+        <!-- Contextual Alert / Pending Restart Strip -->
+        <div class="alert-strip hidden" id="alertStrip" data-kind="info">
+          <div class="alert-left">
+            <span class="alert-icon" id="alertIcon">!</span>
+            <span class="alert-text" id="alertText"></span>
+          </div>
+          <div class="alert-actions" id="alertActions"></div>
+        </div>
+      </section>
+
+      <!-- Zone 3: 4-Column Hardware & Inference Telemetry Strip -->
+      <section class="telemetry-grid" id="telemetryGrid">
+        <article class="metric-card">
+          <div class="mc-head">
+            <span class="mc-label">Throughput</span>
+            <span class="mc-tag" id="tagMetrics">Standby</span>
+          </div>
+          <div class="mc-body">
+            <div class="mc-val-wrap">
+              <div class="mc-val" id="mTps">—<span class="mc-unit">tok/s</span></div>
+              <div class="mc-sub" id="mTpsSub">Run a prompt or benchmark</div>
+            </div>
+            <svg class="spark" id="sparkTps" viewBox="0 0 96 32" preserveAspectRatio="none"></svg>
+          </div>
+          <div class="mc-foot">
+            <span id="mTpsFootLeft">Prefill: —</span>
+            <span id="mTpsFootRight">Total: 0 tok</span>
+          </div>
+        </article>
+
+        <article class="metric-card">
+          <div class="mc-head">
+            <span class="mc-label">GPU Memory</span>
+            <span class="mc-tag mono" id="mVramPct">—%</span>
+          </div>
+          <div class="mc-body">
+            <div class="mc-val-wrap">
+              <div class="mc-val" id="mVram">—<span class="mc-unit">GB</span></div>
+              <div class="mc-sub" id="mGpuName">Detecting GPU…</div>
+            </div>
+            <svg class="spark" id="sparkVram" viewBox="0 0 96 32" preserveAspectRatio="none"></svg>
+          </div>
+          <div class="mc-bar-wrap">
+            <div class="mc-bar" id="barVram"><i></i></div>
+            <div class="mc-foot">
+              <span id="mVramFree">—</span>
+              <span id="mVramMiB">—</span>
+            </div>
+          </div>
+        </article>
+
+        <article class="metric-card">
+          <div class="mc-head">
+            <span class="mc-label">GPU Engine</span>
+            <span class="mc-tag mono" id="mGpuTherm">—°C</span>
+          </div>
+          <div class="mc-body">
+            <div class="mc-val-wrap">
+              <div class="mc-val" id="mGpuUtil">—<span class="mc-unit">%</span></div>
+              <div class="mc-sub" id="mGpuPower">Power: — W</div>
+            </div>
+            <svg class="spark" id="sparkGpu" viewBox="0 0 96 32" preserveAspectRatio="none"></svg>
+          </div>
+          <div class="mc-bar-wrap">
+            <div class="mc-bar" id="barGpu"><i></i></div>
+            <div class="mc-foot">
+              <span>CUDA Compute</span>
+              <span id="mGpuState">Idle</span>
+            </div>
+          </div>
+        </article>
+
+        <article class="metric-card">
+          <div class="mc-head">
+            <span class="mc-label">Host RAM &amp; CPU</span>
+            <span class="mc-tag mono" id="mCpuBadge">CPU —%</span>
+          </div>
+          <div class="mc-body">
+            <div class="mc-val-wrap">
+              <div class="mc-val" id="mRam">—<span class="mc-unit">GB</span></div>
+              <div class="mc-sub" id="mCpuName">Host processor</div>
+            </div>
+            <svg class="spark" id="sparkRam" viewBox="0 0 96 32" preserveAspectRatio="none"></svg>
+          </div>
+          <div class="mc-bar-wrap">
+            <div class="mc-bar" id="barRam"><i></i></div>
+            <div class="mc-foot">
+              <span id="mServerRam">Server RSS: —</span>
+              <span id="mRamPct">—%</span>
+            </div>
+          </div>
+        </article>
+      </section>
+
+      <!-- Zone 4: 5-Tab Engineering Workbench -->
+      <section class="workbench" id="workbench">
+        <div class="wb-bar">
+          <nav class="wb-tabs" role="tablist">
+            <button class="wb-tab active" data-tab="console" role="tab" aria-selected="true">
+              <svg viewBox="0 0 24 24"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+              <span>Live Console</span>
+              <span class="tab-badge hidden" id="badgeConsoleErr">0</span>
+            </button>
+            <button class="wb-tab" data-tab="models" role="tab" aria-selected="false">
+              <svg viewBox="0 0 24 24"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/></svg>
+              <span>Models &amp; Hub</span>
+              <span class="tab-badge info hidden" id="badgeTabDl">0</span>
+            </button>
+            <button class="wb-tab" data-tab="bench" role="tab" aria-selected="false">
+              <svg viewBox="0 0 24 24"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+              <span>Benchmark &amp; Test</span>
+              <span class="tab-dot hidden" id="dotBenchLive"></span>
+            </button>
+            <button class="wb-tab" data-tab="config" role="tab" aria-selected="false">
+              <svg viewBox="0 0 24 24"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>
+              <span>Presets &amp; Tuning</span>
+              <span class="tab-dot hidden" id="dotConfigDirty"></span>
+            </button>
+            <button class="wb-tab" data-tab="api" role="tab" aria-selected="false">
+              <svg viewBox="0 0 24 24"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
+              <span>API &amp; Connect</span>
+            </button>
+          </nav>
+
+          <div class="wb-right">
+            <button class="icon-btn sm" id="btnMaximizeWb" title="Expand / Restore Workbench (Z)">
+              <svg viewBox="0 0 24 24"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
+            </button>
+          </div>
+        </div>
+
+        <!-- TAB 1: Live Console -->
+        <div class="wb-pane active" id="pane-console">
+          <div class="console-toolbar">
+            <div class="seg-group" id="logFilters">
+              <button class="seg active" data-filter="all">All</button>
+              <button class="seg" data-filter="perf">Perf / Eval</button>
+              <button class="seg" data-filter="http">HTTP</button>
+              <button class="seg" data-filter="warnerr">Warn &amp; Err</button>
+            </div>
+            <div class="search-box">
+              <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+              <input id="logSearch" type="text" placeholder="Filter console output…" spellcheck="false">
+            </div>
+            <div class="toolbar-spacer"></div>
+            <span class="log-count mono" id="logCount">0 lines</span>
+            <button class="mini-btn" id="btnCopyLog" title="Copy visible logs">Copy</button>
+            <button class="mini-btn" id="btnOpenLogs" title="Open logs folder">Logs folder</button>
+          </div>
+          <div class="console-well-wrap">
+            <div class="console-well" id="logViewport">
+              <div class="log-empty">Waiting for log output…</div>
+            </div>
+            <button class="jump-bottom hidden" id="btnJumpBottom">↓ Resume live tail</button>
+          </div>
+        </div>
+
+        <!-- TAB 2: Models Library, Hardware Advisor & Hugging Face Hub -->
+        <div class="wb-pane" id="pane-models">
+          <div class="models-topbar">
+            <div class="seg-group" id="modelsSubTabs">
+              <button class="seg active" data-sub="advisor">★ Hardware Advisor</button>
+              <button class="seg" data-sub="local">Installed Models <span class="seg-count" id="localModelCount">0</span></button>
+              <button class="seg" data-sub="hub">Hugging Face Hub</button>
+            </div>
+            <div class="toolbar-spacer"></div>
+            <div class="disk-pill mono" id="diskSpacePill">Disk — GB free</div>
+            <button class="mini-btn" id="btnHfToken" title="Optional Hugging Face access token for gated repos">HF Token</button>
+            <button class="mini-btn" id="btnRefreshModels">Refresh</button>
+          </div>
+
+          <!-- Live Download Queue Strip (shown whenever jobs exist) -->
+          <div class="dl-queue hidden" id="dlQueue">
+            <div class="dl-q-head">
+              <span>Downloads</span>
+              <button class="mini-btn" id="btnClearFinishedDl">Clear finished</button>
+            </div>
+            <div class="dl-q-list" id="dlQueueList"></div>
+          </div>
+
+          <!-- Sub-view 0: Hardware Advisor ("What Runs Easily on Your Hardware") -->
+          <div class="models-subview active" id="sub-advisor">
+            <div class="adv-header" id="advBanner">
+              <div class="adv-h-left">
+                <div class="adv-tier-row">
+                  <span class="adv-tier" id="advTier">Analyzing your hardware…</span>
+                  <span class="pill fit-gpu" id="advBackendBadge">Detecting</span>
+                </div>
+                <div class="adv-summary" id="advSummary">Calculating GPU VRAM, System RAM, and hybrid MoE budgets…</div>
+              </div>
+              <div class="adv-specs mono" id="advSpecs"></div>
+            </div>
+            <div class="adv-filters">
+              <div class="hf-chips" id="advCatChips">
+                <button type="button" class="hf-chip active" data-cat="all">Best for Your Hardware</button>
+                <button type="button" class="hf-chip" data-cat="gpu">⚡ 100% GPU Fast</button>
+                <button type="button" class="hf-chip" data-cat="reasoning">Reasoning &amp; MoE</button>
+                <button type="button" class="hf-chip" data-cat="coding">Coding</button>
+                <button type="button" class="hf-chip" data-cat="vision">Vision</button>
+                <button type="button" class="hf-chip" data-cat="light">Lightweight</button>
+              </div>
+              <label class="adv-toggle"><input type="checkbox" id="chkShowAllAdv"> <span>Show models exceeding memory</span></label>
+            </div>
+            <div class="adv-grid" id="advGrid"></div>
+          </div>
+
+          <!-- Sub-view A: Installed Local Models -->
+          <div class="models-subview" id="sub-local">
+            <div class="local-list" id="localModelsList">
+              <div class="log-empty">Scanning model directory…</div>
+            </div>
+          </div>
+
+          <!-- Sub-view B: Hugging Face Hub -->
+          <div class="models-subview" id="sub-hub">
+            <div class="hf-search-bar">
+              <form class="hf-search-form" id="hfSearchForm">
+                <div class="search-box hf-input">
+                  <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+                  <input id="hfQuery" type="text" placeholder="Search Hugging Face GGUF models or paste owner/repo URL…" spellcheck="false">
+                </div>
+                <select id="hfSort" class="hf-sort" title="Sort order">
+                  <option value="downloads" selected>Most Downloads</option>
+                  <option value="likes">Most Likes</option>
+                  <option value="trendingScore">Trending</option>
+                  <option value="lastModified">Recently Updated</option>
+                </select>
+                <button type="submit" class="btn btn-primary sm" id="btnHfSearch">Search</button>
+              </form>
+              <div class="hf-chips" id="hfChips">
+                <button type="button" class="hf-chip active" data-q="">Popular GGUF</button>
+                <button type="button" class="hf-chip" data-q="unsloth">Unsloth</button>
+                <button type="button" class="hf-chip" data-q="bartowski">Bartowski</button>
+                <button type="button" class="hf-chip" data-q="qwen">Qwen</button>
+                <button type="button" class="hf-chip" data-q="gemma">Gemma</button>
+                <button type="button" class="hf-chip" data-q="llama">Llama</button>
+                <button type="button" class="hf-chip" data-q="deepseek">DeepSeek</button>
+                <button type="button" class="hf-chip" data-q="mistral">Mistral</button>
+                <button type="button" class="hf-chip" data-q="coder">Coder</button>
+              </div>
+            </div>
+
+            <div class="hf-split">
+              <div class="hf-results" id="hfResults">
+                <div class="log-empty">Click Search or select a filter to browse Hugging Face GGUF models.</div>
+              </div>
+              <div class="hf-detail" id="hfDetail">
+                <div class="hf-detail-empty">
+                  <div class="be-title">Select a Hugging Face repository</div>
+                  <div class="be-desc">Inspect all GGUF quantizations, multi-shard totals, vision projectors (<code>mmproj</code>), and live hardware fit badges for your GPU &amp; RAM before downloading.</div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- TAB 3: Benchmark & Quick Playground -->
+        <div class="wb-pane" id="pane-bench">
+          <div class="bench-toolbar">
+            <div class="bench-presets">
+              <button class="chip-btn accent" data-bench="speed">⚡ Speed Bench</button>
+              <button class="chip-btn" data-bench="reason">Reasoning Check</button>
+              <button class="chip-btn" data-bench="code">Code Gen Bench</button>
+            </div>
+            <div class="bench-controls">
+              <label class="inline-select">
+                <span>Max tokens</span>
+                <select id="benchMaxTok">
+                  <option value="128">128</option>
+                  <option value="256" selected>256</option>
+                  <option value="512">512</option>
+                </select>
+              </label>
+              <button class="mini-btn" id="btnBenchClear">Clear</button>
+            </div>
+          </div>
+
+          <div class="bench-scoreboard">
+            <div class="score-tile"><span class="sk">TTFT</span><span class="sv" id="bTtft">—</span></div>
+            <div class="score-tile"><span class="sk">Prefill</span><span class="sv" id="bPrefill">—</span></div>
+            <div class="score-tile"><span class="sk">Decode</span><span class="sv accent" id="bDecode">—</span></div>
+            <div class="score-tile"><span class="sk">Tokens</span><span class="sv" id="bTokens">—</span></div>
+            <div class="score-tile"><span class="sk">Elapsed</span><span class="sv" id="bElapsed">—</span></div>
+          </div>
+
+          <div class="bench-output" id="benchOutput">
+            <div class="bench-empty" id="benchEmpty">
+              <div class="be-title">Instant Inference &amp; Speed Profiler</div>
+              <div class="be-desc">Stream directly to your active local model to measure TTFT, prefill throughput, and decode tok/s in real time.</div>
+            </div>
+            <details class="think-box hidden" id="benchThinkBox" open>
+              <summary>Reasoning trace</summary>
+              <pre class="think-content" id="benchThinkText"></pre>
+            </details>
+            <div class="answer-box hidden" id="benchAnswer"></div>
+          </div>
+
+          <form class="bench-input-row" id="benchForm">
+            <input id="benchPrompt" type="text" placeholder="Type any quick prompt and press Enter to stream directly from local llama-server…" autocomplete="off">
+            <button type="submit" class="btn btn-primary sm" id="btnBenchSend">Run</button>
+          </form>
+        </div>
+
+        <!-- TAB 4: Presets & Flag Studio -->
+        <div class="wb-pane" id="pane-config">
+          <div class="config-split">
+            <div class="config-col-left">
+              <div class="col-head">
+                <span>Model Presets &amp; Local GGUFs</span>
+                <button class="mini-btn" id="btnRefreshPresets" title="Rescan model folder">Rescan</button>
+              </div>
+              <div class="preset-cards" id="presetCards"></div>
+            </div>
+
+            <div class="config-col-right">
+              <div class="tuner-scroll">
+                <div class="col-head">
+                  <span>Quick Parameter Tuner</span>
+                  <span class="col-hint">Two-way synced with CLI flags</span>
+                </div>
+
+                <div class="tuner-grid">
+                  <div class="tuner-field span-2">
+                    <label>Context Window (<code>-c</code>)</label>
+                    <div class="ctx-row">
+                      <div class="ctx-chips" id="ctxChips">
+                        <button type="button" class="ctx-chip" data-ctx="8192">8K</button>
+                        <button type="button" class="ctx-chip" data-ctx="16384">16K</button>
+                        <button type="button" class="ctx-chip" data-ctx="32000">32K</button>
+                        <button type="button" class="ctx-chip" data-ctx="64000">64K</button>
+                        <button type="button" class="ctx-chip" data-ctx="131072">128K</button>
+                      </div>
+                      <input type="number" id="tuneCtx" min="512" step="512" placeholder="64000">
+                    </div>
+                  </div>
+
+                  <div class="tuner-field">
+                    <label>Server Port (<code>--port</code>)</label>
+                    <input type="number" id="tunePort" min="1024" max="65535" placeholder="9931">
+                  </div>
+
+                  <div class="tuner-field">
+                    <label>KV Cache Quant (<code>-ctk/-ctv</code>)</label>
+                    <select id="tuneKv">
+                      <option value="">Default (F16)</option>
+                      <option value="f16">f16</option>
+                      <option value="q8_0">q8_0</option>
+                      <option value="q4_0">q4_0</option>
+                    </select>
+                  </div>
+
+                  <div class="tuner-field">
+                    <label>GPU Layers (<code>-ngl</code>)</label>
+                    <input type="number" id="tuneNgl" min="0" max="999" placeholder="99">
+                  </div>
+
+                  <div class="tuner-field">
+                    <label>CPU MoE Layers (<code>-ncmoe</code>)</label>
+                    <input type="number" id="tuneNcmoe" min="0" max="128" placeholder="—">
+                  </div>
+
+                  <div class="tuner-field">
+                    <label>Threads Decode / Batch (<code>-t / -tb</code>)</label>
+                    <div class="dual-input">
+                      <input type="number" id="tuneT" min="1" max="64" placeholder="6" title="Decode threads (-t)">
+                      <input type="number" id="tuneTb" min="1" max="64" placeholder="16" title="Batch threads (-tb)">
+                    </div>
+                  </div>
+
+                  <div class="tuner-field">
+                    <label>Sampling (<code>temp / top-p / top-k</code>)</label>
+                    <div class="tri-input">
+                      <input type="number" id="tuneTemp" step="0.05" min="0" max="2" placeholder="1.0" title="Temperature">
+                      <input type="number" id="tuneTopP" step="0.01" min="0" max="1" placeholder="0.95" title="Top-P">
+                      <input type="number" id="tuneTopK" step="1" min="0" max="200" placeholder="20" title="Top-K">
+                    </div>
+                  </div>
+                </div>
+
+                <div class="tuner-field full">
+                  <div class="label-row">
+                    <label for="cfgFlags">Raw Launch Flags</label>
+                    <span class="label-note">Passed verbatim to llama-server.exe</span>
+                  </div>
+                  <textarea id="cfgFlags" spellcheck="false" rows="5"></textarea>
+                </div>
+
+                <div class="paths-grid">
+                  <div class="tuner-field">
+                    <div class="label-row">
+                      <label for="cfgExe">llama-server.exe</label>
+                      <span class="path-badge" id="badgeExePath">Checking…</span>
+                    </div>
+                    <input id="cfgExe" spellcheck="false">
+                  </div>
+                  <div class="tuner-field">
+                    <div class="label-row">
+                      <label for="cfgDir">Model Folder</label>
+                      <span class="path-badge" id="badgeDirPath">Checking…</span>
+                    </div>
+                    <input id="cfgDir" spellcheck="false">
+                  </div>
+                </div>
+              </div>
+
+              <div class="config-footer">
+                <button class="btn btn-ghost sm" id="btnResetPreset">Reset Preset</button>
+                <button class="btn btn-ghost sm" id="btnCreateShortcut" title="Add 'ForgeLlama Studio' shortcut to your Desktop">Add Desktop Shortcut</button>
+                <div class="toolbar-spacer"></div>
+                <button class="btn btn-secondary sm" id="btnSaveConfig">Save Config</button>
+                <button class="btn btn-primary sm" id="btnSaveRestart">Save &amp; Restart</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- TAB 5: API & Integrations -->
+        <div class="wb-pane" id="pane-api">
+          <div class="api-layout">
+            <div class="api-cards">
+              <div class="api-card">
+                <div class="ac-k">OpenAI Base URL</div>
+                <div class="ac-row">
+                  <code id="apiBaseUrl">http://127.0.0.1:9931/v1</code>
+                  <button class="mini-btn" data-copy-target="apiBaseUrl">Copy</button>
+                </div>
+              </div>
+              <div class="api-card">
+                <div class="ac-k">Chat Completions</div>
+                <div class="ac-row">
+                  <code id="apiChatUrl">http://127.0.0.1:9931/v1/chat/completions</code>
+                  <button class="mini-btn" data-copy-target="apiChatUrl">Copy</button>
+                </div>
+              </div>
+              <div class="api-card">
+                <div class="ac-k">Active Model ID</div>
+                <div class="ac-row">
+                  <code id="apiModelId">model</code>
+                  <button class="mini-btn" data-copy-target="apiModelId">Copy</button>
+                </div>
+              </div>
+              <div class="api-card">
+                <div class="ac-k">API Key (Local)</div>
+                <div class="ac-row">
+                  <code id="apiKeyVal">sk-local</code>
+                  <button class="mini-btn" data-copy-target="apiKeyVal">Copy</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="snippet-box">
+              <div class="snippet-head">
+                <div class="seg-group" id="snippetTabs">
+                  <button class="seg active" data-lang="curl">cURL</button>
+                  <button class="seg" data-lang="python">Python (OpenAI SDK)</button>
+                  <button class="seg" data-lang="node">TypeScript / Node</button>
+                  <button class="seg" data-lang="ide">IDE / Agent Config</button>
+                </div>
+                <button class="mini-btn accent" id="btnCopySnippet">Copy Snippet</button>
+              </div>
+              <pre class="snippet-code" id="snippetCode"></pre>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Toast Notification -->
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <!-- Delete Model Confirmation Modal -->
+  <div class="modal-backdrop hidden" id="deleteModal">
+    <div class="modal-card wide">
+      <div class="modal-head">
+        <h3>Delete Model Files</h3>
+        <button class="icon-btn sm" id="btnCloseDelete" aria-label="Close">
+          <svg viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+      <div class="del-body">
+        <p class="del-summary" id="delSummary"></p>
+        <div class="del-warn hidden" id="delInUseWarn">
+          This model is currently loaded by the running <code>llama-server</code>. Proceeding will stop the server first to release file locks.
+        </div>
+        <div class="del-files" id="delFilesList"></div>
+      </div>
+      <div class="modal-actions">
+        <button class="btn btn-secondary sm" id="btnCancelDelete">Cancel</button>
+        <button class="btn btn-primary stop sm" id="btnConfirmDelete">Delete Permanently</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Hugging Face Token Modal -->
+  <div class="modal-backdrop hidden" id="tokenModal">
+    <div class="modal-card wide">
+      <div class="modal-head">
+        <h3>Hugging Face Access Token</h3>
+        <button class="icon-btn sm" id="btnCloseToken" aria-label="Close">
+          <svg viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+      <div class="del-body">
+        <p class="del-summary">Optional token (<code>hf_...</code>) stored locally in <code>config.json</code>. Required only for gated repositories (e.g., official Llama or Gemma checkpoints) and higher rate limits.</p>
+        <div class="token-status mono" id="tokenStatusLine">Status: Not configured</div>
+        <div class="tuner-field full">
+          <label for="hfTokenInput">Personal Access Token (Read)</label>
+          <input id="hfTokenInput" type="password" placeholder="hf_xxxxxxxxxxxxxxxxxxxxxxxx" autocomplete="off" spellcheck="false">
+        </div>
+      </div>
+      <div class="modal-actions">
+        <button class="btn btn-ghost sm" id="btnClearToken">Clear Token</button>
+        <div class="toolbar-spacer"></div>
+        <button class="btn btn-secondary sm" id="btnCancelToken">Cancel</button>
+        <button class="btn btn-primary sm" id="btnSaveToken">Save Token</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Shortcuts Modal -->
+  <div class="modal-backdrop hidden" id="helpModal">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3>Keyboard Shortcuts</h3>
+        <button class="icon-btn sm" id="btnCloseHelp" aria-label="Close">
+          <svg viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+      <div class="shortcut-list">
+        <div class="sc-row"><span>Launch or stop server</span><kbd>L</kbd></div>
+        <div class="sc-row"><span>Restart server</span><kbd>R</kbd></div>
+        <div class="sc-row"><span>Open llama-server Web Chat</span><kbd>O</kbd></div>
+        <div class="sc-row"><span>Copy OpenAI endpoint</span><kbd>C</kbd></div>
+        <div class="sc-row"><span>Switch workbench tabs</span><span><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> <kbd>4</kbd> <kbd>5</kbd></span></div>
+        <div class="sc-row"><span>Expand / restore workbench</span><kbd>Z</kbd></div>
+        <div class="sc-row"><span>Show / hide shortcuts</span><span><kbd>?</kbd> <kbd>Esc</kbd></span></div>
+      </div>
+      <div class="modal-foot">
+        Exiting ForgeLlama Studio from the system tray keeps your loaded model running safely in the background.
+      </div>
+    </div>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>
