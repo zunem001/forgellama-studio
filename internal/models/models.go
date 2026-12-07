@@ -63,6 +63,8 @@ type Preset struct {
 	SizeGB             float64 `json:"sizeGB"`
 	Vision             bool    `json:"vision"`
 	Flags              string  `json:"flags"`
+	DefaultFlags       string  `json:"defaultFlags,omitempty"`
+	Customized         bool    `json:"customized,omitempty"`
 	Available          bool    `json:"available"`
 	Discovered         bool    `json:"discovered"`
 	PrimaryFile        string  `json:"primaryFile"`
@@ -395,7 +397,7 @@ func BuildPresets(cfg config.Config) []Preset {
 			if dMeta.MaxContext > 0 {
 				sub += fmt.Sprintf(" · Max %s ctx", FormatContextShort(dMeta.MaxContext))
 			}
-			flags := fmt.Sprintf(`-m "%s"%s --port %d --host 127.0.0.1 --alias %s --jinja --parallel 1 -ngl 99 -fa on -c 16384 --temp 0.8 --metrics`, fn, mmArg, port, alias)
+			flags := fmt.Sprintf(`-m "%s"%s --port %d --host 127.0.0.1 --alias %s --jinja --parallel 1 --fit on -fa on -c 16384 -ctk q8_0 -ctv q8_0 --temp 0.8 --metrics`, fn, mmArg, port, alias)
 			list = append(list, Preset{
 				ID:                 "model-" + slug,
 				Name:               base,
@@ -414,6 +416,19 @@ func BuildPresets(cfg config.Config) []Preset {
 				Discovered:         true,
 				PrimaryFile:        fn,
 			})
+		}
+	}
+
+	for i := range list {
+		list[i].DefaultFlags = list[i].Flags
+		if ov, ok := cfg.PresetOverrides[list[i].ID]; ok && strings.TrimSpace(ov) != "" {
+			ov = config.SetPortInFlags(strings.TrimSpace(ov), port)
+			list[i].Flags = ov
+			list[i].Customized = config.NormalizeFlags(ov) != config.NormalizeFlags(list[i].DefaultFlags)
+			if c := config.ParseContextFromFlags(ov); c > 0 {
+				list[i].Context = c
+			}
+			list[i].Vision = strings.Contains(ov, "--mmproj")
 		}
 	}
 

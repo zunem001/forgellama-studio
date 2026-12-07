@@ -172,6 +172,53 @@ func (r *ggufReader) readIntValue(vt uint32) (int64, bool, error) {
 	}
 }
 
+func (r *ggufReader) readIntOrArraySum(vt uint32) (scalar int64, arraySum int64, arrayCount int, isArray bool, err error) {
+	if vt != ggufTypeArray {
+		v, ok, err := r.readIntValue(vt)
+		if !ok || err != nil {
+			return 0, 0, 0, false, err
+		}
+		return v, 0, 0, false, nil
+	}
+	elemType, err := r.readU32()
+	if err != nil {
+		return 0, 0, 0, true, err
+	}
+	elemCount, err := r.readU64()
+	if err != nil {
+		return 0, 0, 0, true, err
+	}
+	if elemCount > 2000000 {
+		return 0, 0, 0, true, io.ErrUnexpectedEOF
+	}
+	isIntElem := elemType == ggufTypeUint8 || elemType == ggufTypeInt8 ||
+		elemType == ggufTypeUint16 || elemType == ggufTypeInt16 ||
+		elemType == ggufTypeUint32 || elemType == ggufTypeInt32 ||
+		elemType == ggufTypeUint64 || elemType == ggufTypeInt64
+	if !isIntElem || elemCount > 2048 {
+		if sz := ggufScalarSize(elemType); sz > 0 {
+			return 0, 0, 0, true, r.skip(int64(elemCount) * sz)
+		}
+		for i := uint64(0); i < elemCount; i++ {
+			if err := r.skipValue(elemType, 1); err != nil {
+				return 0, 0, 0, true, err
+			}
+		}
+		return 0, 0, 0, true, nil
+	}
+	var sum int64
+	for i := uint64(0); i < elemCount; i++ {
+		v, ok, err := r.readIntValue(elemType)
+		if err != nil {
+			return 0, 0, 0, true, err
+		}
+		if ok && v > 0 {
+			sum += v
+		}
+	}
+	return 0, sum, int(elemCount), true, nil
+}
+
 func (r *ggufReader) skipValue(vt uint32, depth int) error {
 	if depth > 4 {
 		return io.ErrUnexpectedEOF
@@ -266,12 +313,17 @@ func parseGGUFFile(path string) GGUFMeta {
 	}
 
 	var (
-		meta      GGUFMeta
-		headCount int
-		headKV    int
-		embdLen   int
-		keyLen    int
-		valLen    int
+		meta         GGUFMeta
+		headCount    int
+		headKV       int
+		headKVArrSum int
+		headKVArrCnt int
+		embdLen      int
+		keyLen       int
+		valLen       int
+		loopStart    int
+		loopEnd      int
+		loopCount    int
 	)
 
 	for i := uint64(0); i < kvCount; i++ {
@@ -310,12 +362,33 @@ func parseGGUFFile(path string) GGUFMeta {
 				meta.ExpertUsedCount = int(v)
 			}
 		case strings.HasSuffix(k, ".attention.head_count"):
-			if v, ok, err := r.readIntValue(vt); err == nil && ok && v > 0 {
-				headCount = int(v)
+			if v, arrSum, arrCnt, isArr, err := r.readIntOrArraySum(vt); err == nil {
+				if isArr && arrCnt > 0 && arrSum > 0 {
+					headCount = int(arrSum / int64(arrCnt))
+				} else if !isArr && v > 0 {
+					headCount = int(v)
+				}
 			}
 		case strings.HasSuffix(k, ".attention.head_count_kv"):
+			if v, arrSum, arrCnt, isArr, err := r.readIntOrArraySum(vt); err == nil {
+				if isArr && arrCnt > 0 {
+					headKVArrSum = int(arrSum)
+					headKVArrCnt = arrCnt
+				} else if !isArr && v > 0 {
+					headKV = int(v)
+				}
+			}
+		case strings.HasSuffix(k, ".loop.start"):
+			if v, ok, err := r.readIntValue(vt); err == nil && ok && v >= 0 {
+				loopStart = int(v)
+			}
+		case strings.HasSuffix(k, ".loop.end"):
 			if v, ok, err := r.readIntValue(vt); err == nil && ok && v > 0 {
-				headKV = int(v)
+				loopEnd = int(v)
+			}
+		case strings.HasSuffix(k, ".loop.count"):
+			if v, ok, err := r.readIntValue(vt); err == nil && ok && v > 1 && v <= 16 {
+				loopCount = int(v)
 			}
 		case strings.HasSuffix(k, ".embedding_length"):
 			if v, ok, err := r.readIntValue(vt); err == nil && ok && v > 0 {
@@ -338,13 +411,6 @@ func parseGGUFFile(path string) GGUFMeta {
 
 done:
 	if meta.BlockCount > 0 {
-		kvHeads := headKV
-		if kvHeads <= 0 {
-			kvHeads = headCount
-		}
-		if kvHeads <= 0 {
-			kvHeads = 4
-		}
 		kDim := keyLen
 		if kDim <= 0 && embdLen > 0 && headCount > 0 {
 			kDim = embdLen / headCount
@@ -356,8 +422,32 @@ done:
 		if vDim <= 0 {
 			vDim = kDim
 		}
-		// FP16 KV bytes per token across all layers = blockCount * kvHeads * (kDim + vDim) * 2
-		meta.KVBytesPerTokenF16 = meta.BlockCount * kvHeads * (kDim + vDim) * 2
+		effBlocks := meta.BlockCount
+		if loopCount > 1 && loopEnd > loopStart {
+			effBlocks += (loopEnd - loopStart) * (loopCount - 1)
+		}
+		if headKVArrCnt > 0 && headKVArrSum > 0 {
+			// Exact per-layer KV head sum from array metadata (handles hybrid DeltaNet/GQA cleanly)
+			totalHeads := headKVArrSum
+			if loopCount > 1 && loopEnd > loopStart && headKVArrCnt == meta.BlockCount {
+				avg := float64(headKVArrSum) / float64(headKVArrCnt)
+				totalHeads += int(avg * float64((loopEnd-loopStart)*(loopCount-1)))
+			}
+			meta.KVBytesPerTokenF16 = totalHeads * (kDim + vDim) * 2
+		} else {
+			kvHeads := headKV
+			if kvHeads <= 0 {
+				kvHeads = headCount
+			}
+			if kvHeads <= 0 && embdLen > 0 && kDim > 0 {
+				kvHeads = embdLen / kDim
+			}
+			if kvHeads <= 0 {
+				kvHeads = 4
+			}
+			// FP16 KV bytes per token across all layers = effBlocks * kvHeads * (kDim + vDim) * 2
+			meta.KVBytesPerTokenF16 = effBlocks * kvHeads * (kDim + vDim) * 2
+		}
 	}
 	return meta
 }

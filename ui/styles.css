@@ -330,6 +330,7 @@ button, input, select, textarea { font-family: inherit; color: inherit; }
   box-shadow: 0 0 6px var(--generating);
 }
 .nav-dot.warn { background: var(--loading); box-shadow: 0 0 6px var(--loading); }
+.nav-dot.ok   { background: var(--ready); box-shadow: 0 0 6px rgba(16, 185, 129, 0.75); }
 
 .dl-sidebar-pill {
   display: flex;
@@ -506,8 +507,8 @@ button, input, select, textarea { font-family: inherit; color: inherit; }
 .status-ring[data-state="ready"] .ring-dot { animation: softPulse 2.8s ease-in-out infinite; }
 @keyframes softPulse { 0%, 100% { transform: scale(0.95); opacity: 0.85; } 50% { transform: scale(1.12); opacity: 1; } }
 
-.status-info { min-width: 0; flex: 1; }
-.status-row { display: flex; align-items: center; gap: 8px; flex-wrap: nowrap; min-width: 0; }
+.status-info { min-width: 0; flex: 1; overflow: hidden; }
+.status-row { display: flex; align-items: center; gap: 8px; flex-wrap: nowrap; min-width: 0; overflow: hidden; }
 .status-title { font-size: 17px; font-weight: 700; letter-spacing: -0.025em; line-height: 1.1; color: var(--text); white-space: nowrap; }
 .status-human {
   font-size: 11.5px;
@@ -537,7 +538,7 @@ body[data-state="generating"] .status-badge { background: rgba(56, 189, 248, 0.1
 body[data-state="loading"] .status-badge { background: rgba(245, 158, 11, 0.14); border-color: rgba(245, 158, 11, 0.34); color: #fcd34d; }
 body[data-state="error"] .status-badge { background: rgba(239, 68, 68, 0.14); border-color: rgba(239, 68, 68, 0.34); color: #fca5a5; }
 
-.meta-inline { font-family: var(--font-mono); font-size: 11px; color: var(--text-3); white-space: nowrap; }
+.meta-inline { font-family: var(--font-mono); font-size: 11px; color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex-shrink: 1; }
 .spec-pills { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
 .spec-pill {
   display: inline-flex;
@@ -576,7 +577,7 @@ body[data-state="error"] .status-badge { background: rgba(239, 68, 68, 0.14); bo
   font-size: 12px;
   font-weight: 600;
   cursor: pointer;
-  max-width: 175px;
+  max-width: 260px;
 }
 .preset-switcher select option { background: #141720; color: var(--text); }
 
@@ -1287,6 +1288,7 @@ body[data-state="error"] .status-badge { background: rgba(239, 68, 68, 0.14); bo
 .pc-sub { font-size: 11px; color: var(--text-2); }
 .pc-tags { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
 .pc-tag { font-family: var(--font-mono); font-size: 10px; padding: 1px 5px; border-radius: 4px; background: rgba(255, 255, 255, 0.05); color: var(--text-2); }
+.pc-tag.custom { background: rgba(99, 102, 241, 0.18); border: 1px solid rgba(129, 140, 248, 0.35); color: #c7d2fe; }
 
 .smart-profiles-bar {
   display: flex;
@@ -1371,7 +1373,25 @@ body[data-state="error"] .status-badge { background: rgba(239, 68, 68, 0.14); bo
 .path-badge { font-size: 10px; font-weight: 700; }
 .path-badge.ok  { color: var(--ready-bright); }
 .path-badge.bad { color: var(--danger-bright); }
-.config-footer { flex: 0 0 auto; display: flex; align-items: center; gap: 8px; padding: 9px 15px; border-top: 1px solid var(--border); background: rgba(255, 255, 255, 0.015); }
+.config-footer { flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 7px 10px; padding: 9px 15px; border-top: 1px solid var(--border); background: rgba(255, 255, 255, 0.015); }
+.cf-left, .cf-right { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; min-width: 0; }
+.cf-right { margin-left: auto; justify-content: flex-end; }
+.save-state-pill {
+  font-size: 11px;
+  font-weight: 620;
+  padding: 3px 9px;
+  border-radius: 999px;
+  white-space: nowrap;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--text-2);
+}
+.save-state-pill.saved   { border-color: rgba(16, 185, 129, 0.32); background: rgba(16, 185, 129, 0.1); color: var(--ready-bright); }
+.save-state-pill.dirty   { border-color: rgba(245, 158, 11, 0.38); background: rgba(245, 158, 11, 0.12); color: #fcd34d; }
+.save-state-pill.pending { border-color: rgba(56, 189, 248, 0.36); background: rgba(56, 189, 248, 0.1); color: #7dd3fc; }
 
 /* VIEW 7: Personal AI Cloud & Authenticated API Gateway */
 .api-layout { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 11px; padding: 12px 15px 15px; overflow: auto; background: var(--surface-well); }

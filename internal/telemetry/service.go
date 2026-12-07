@@ -106,6 +106,7 @@ type Snapshot struct {
 	LoadMessage        string               `json:"loadMessage,omitempty"`
 	Warning            string               `json:"warning,omitempty"`
 	LastError          string               `json:"lastError,omitempty"`
+	LastErrorKind      string               `json:"lastErrorKind,omitempty"`
 	History            History              `json:"history"`
 	Specs              platform.SystemSpecs `json:"-"`
 }
@@ -121,6 +122,7 @@ type Service struct {
 	ownedPID      int
 	stopRequested bool
 	lastError     string
+	lastErrorKind string
 
 	// GPU live state (nvidia-smi stream or fallback)
 	hasNvidia       bool
@@ -251,6 +253,7 @@ func (s *Service) NotifyLaunched(pid int) {
 	s.ownedPID = pid
 	s.stopRequested = false
 	s.lastError = ""
+	s.lastErrorKind = ""
 	s.cachedMetaPID = 0
 	s.metrics501PID = 0
 	s.metricsPID = 0
@@ -272,6 +275,7 @@ func (s *Service) NotifyStopping() {
 	s.stopRequested = true
 	s.ownedPID = 0
 	s.lastError = ""
+	s.lastErrorKind = ""
 	s.cmdLinePID = 0
 	s.cmdLineNorm = ""
 	s.mu.Unlock()
@@ -280,6 +284,7 @@ func (s *Service) NotifyStopping() {
 func (s *Service) ClearError() {
 	s.mu.Lock()
 	s.lastError = ""
+	s.lastErrorKind = ""
 	s.mu.Unlock()
 }
 
@@ -581,10 +586,11 @@ func (s *Service) PollOnce() {
 			}
 		} else if listenPID <= 0 && !stopRequested {
 			tail := ReadLogTail(logPath, 16384, 80)
-			errMsg := extractLastError(tail)
+			errMsg, errKind := diagnoseCrashLog(tail)
 			s.mu.Lock()
 			if s.ownedPID == ownedPID && !s.stopRequested {
 				s.lastError = errMsg
+				s.lastErrorKind = errKind
 				s.ownedPID = 0
 			}
 			s.mu.Unlock()
@@ -919,6 +925,7 @@ func (s *Service) PollOnce() {
 		LoadMessage:        loadMessage,
 		Warning:            warn,
 		LastError:          s.lastError,
+		LastErrorKind:      s.lastErrorKind,
 		History: History{
 			Tps:  copySlice(s.histTps),
 			Vram: copySlice(s.histVram),
@@ -1215,24 +1222,107 @@ func parseLoadProgress(tail string) (int, string, string) {
 	return prog, stage, msg
 }
 
-func extractLastError(tail string) string {
+var reAllocMiB = regexp.MustCompile(`(?i)allocating\s+([0-9]+(?:\.[0-9]+)?)\s*MiB`)
+
+func diagnoseCrashLog(tail string) (string, string) {
 	lines := strings.Split(tail, "\n")
+
+	// Priority 1: GPU / System Out-of-Memory (beats generic wrapper lines like "exiting due to model loading error")
+	var bestOOMLine string
+	var allocMiB float64
+	for _, raw := range lines {
+		l := strings.TrimSpace(raw)
+		if l == "" || strings.HasPrefix(l, "[forge") || strings.HasPrefix(l, "[launcher]") {
+			continue
+		}
+		low := strings.ToLower(l)
+		if strings.Contains(low, "out of memory") ||
+			strings.Contains(low, "cudamalloc failed") ||
+			strings.Contains(low, "failed to allocate cuda") ||
+			strings.Contains(low, "failed to allocate metal") ||
+			strings.Contains(low, "failed to allocate vulkan") ||
+			strings.Contains(low, "failed to allocate compute") {
+			if m := reAllocMiB.FindStringSubmatch(l); len(m) == 2 {
+				if v, err := strconv.ParseFloat(m[1], 64); err == nil && v > allocMiB {
+					allocMiB = v
+				}
+			}
+			if bestOOMLine == "" || strings.Contains(low, "out of memory") || strings.Contains(low, "cudamalloc") {
+				bestOOMLine = l
+			}
+		}
+	}
+	if bestOOMLine != "" {
+		if allocMiB > 0 {
+			return fmt.Sprintf("Out of GPU Memory (VRAM): tried to allocate %.0f MiB (%.1f GB) on GPU for this model & context size. Click 'Auto-Fix Memory & Launch' to fit GPU layers & context automatically.", allocMiB, allocMiB/1024.0), "oom"
+		}
+		return "Out of GPU Memory (VRAM): this model + context window exceeded available GPU memory. Click 'Auto-Fix Memory & Launch' to fit GPU layers & context automatically.", "oom"
+	}
+
+	// Priority 2: Newer GGUF architecture unsupported by current llama-server build
+	for i := len(lines) - 1; i >= 0; i-- {
+		l := strings.TrimSpace(lines[i])
+		low := strings.ToLower(l)
+		if strings.Contains(low, "unknown model architecture") || strings.Contains(low, "architecture not supported") {
+			return "Unsupported model architecture in your current llama-server build — update your engine in Engine & Runtime.", "arch"
+		}
+	}
+
+	// Priority 3: Missing model / projector file
+	for i := len(lines) - 1; i >= 0; i-- {
+		l := strings.TrimSpace(lines[i])
+		low := strings.ToLower(l)
+		if strings.Contains(low, "failed to open gguf") || strings.Contains(low, "no such file") || strings.Contains(low, "cannot open") {
+			if len(l) > 240 {
+				l = l[:240]
+			}
+			return l, "file"
+		}
+	}
+
+	// Priority 4: Invalid CLI flag
+	for i := len(lines) - 1; i >= 0; i-- {
+		l := strings.TrimSpace(lines[i])
+		low := strings.ToLower(l)
+		if strings.Contains(low, "invalid argument") || strings.Contains(low, "unknown argument") || strings.Contains(low, "error while handling argument") {
+			if len(l) > 240 {
+				l = l[:240]
+			}
+			return l, "flag"
+		}
+	}
+
+	// Fallback: find last informative error line, skipping generic exit wrappers when a better line exists
+	var genericWrap string
 	for i := len(lines) - 1; i >= 0; i-- {
 		l := strings.TrimSpace(lines[i])
 		if l == "" || strings.HasPrefix(l, "[forge") || strings.HasPrefix(l, "[launcher]") {
 			continue
 		}
 		low := strings.ToLower(l)
-		for _, kw := range []string{"error", "failed", "fatal", "invalid", "out of memory", "oom", "cannot open", "no such file", "exception"} {
+		isWrap := strings.Contains(low, "exiting due to model loading error") ||
+			strings.Contains(low, "cleaning up before exit") ||
+			strings.Contains(low, "failed to create context with model") ||
+			strings.Contains(low, "failed to create_context with model")
+		for _, kw := range []string{"error", "failed", "fatal", "invalid", "exception"} {
 			if strings.Contains(low, kw) {
 				if len(l) > 260 {
-					return l[:260]
+					l = l[:260]
 				}
-				return l
+				if isWrap {
+					if genericWrap == "" {
+						genericWrap = l
+					}
+					break
+				}
+				return l, "generic"
 			}
 		}
 	}
-	return "llama-server exited unexpectedly. Check Live Console for details."
+	if genericWrap != "" {
+		return genericWrap, "generic"
+	}
+	return "llama-server exited unexpectedly. Check Server Logs for details.", "generic"
 }
 
 func parseModelHint(flags string) string {

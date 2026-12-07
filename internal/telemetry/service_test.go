@@ -1,6 +1,9 @@
 package telemetry
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestParseNvidiaCSVLine(t *testing.T) {
 	t.Run("discrete RTX 4060", func(t *testing.T) {
@@ -51,4 +54,22 @@ func TestParseNvidiaCSVLine(t *testing.T) {
 			t.Fatalf("expected bogus idle 590W power sentinel to clamp to -1, got %.1f", s.GPUPowerW)
 		}
 	})
+}
+
+func TestDiagnoseCrashLogExtractsCUDAOutOfMemory(t *testing.T) {
+	logTail := `
+0.01.506.390 W common_fit_params: failed to fit params to free device memory: n_gpu_layers already set by user to 99, abort
+0.11.320.990 E ggml_backend_cuda_buffer_type_alloc_buffer: allocating 7316.57 MiB on device 0: cudaMalloc failed: out of memory
+0.11.321.009 E ggml_gallocr_reserve_n_impl: failed to allocate CUDA0 buffer of size 7671976320
+0.11.321.017 E graph_reserve: failed to allocate compute buffers
+0.12.179.320 E srv    load_model: failed to create_context with model 'Inkling-2-Mini-Uncensored-AD-IQ1_M.gguf'
+0.12.180.377 E srv  server_run_i: exiting due to model loading error
+`
+	msg, kind := diagnoseCrashLog(logTail)
+	if kind != "oom" {
+		t.Fatalf("expected kind=oom, got %q (msg=%q)", kind, msg)
+	}
+	if !strings.Contains(msg, "7317 MiB") || !strings.Contains(msg, "Auto-Fix Memory") {
+		t.Fatalf("expected human-friendly VRAM MiB diagnosis, got %q", msg)
+	}
 }

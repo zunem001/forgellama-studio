@@ -32,7 +32,7 @@ import (
 	"github.com/zunem001/forgellama-studio/internal/telemetry"
 )
 
-const AppVersion = "1.5.0"
+const AppVersion = "1.6.0"
 
 //go:embed ui
 var embeddedUI embed.FS
@@ -534,11 +534,12 @@ func (a *App) registerRoutes(mux *http.ServeMux) {
 		}
 		if r.Method == "POST" {
 			var body struct {
-				LlamaServer  string `json:"llamaServer"`
-				ModelDir     string `json:"modelDir"`
+				LlamaServer  string  `json:"llamaServer"`
+				ModelDir     string  `json:"modelDir"`
 				Flags        *string `json:"flags"`
-				ActivePreset string `json:"activePreset"`
-				ServerPort   int    `json:"serverPort"`
+				ActivePreset string  `json:"activePreset"`
+				ResetPreset  string  `json:"resetPreset"`
+				ServerPort   int     `json:"serverPort"`
 			}
 			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 				writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
@@ -552,18 +553,62 @@ func (a *App) registerRoutes(mux *http.ServeMux) {
 				cfg.ModelDir = body.ModelDir
 				_ = os.MkdirAll(cfg.ModelDir, 0755)
 			}
-			if body.Flags != nil {
-				cfg.Flags = *body.Flags
-			}
 			if body.ActivePreset != "" {
 				cfg.ActivePreset = body.ActivePreset
 			}
+
+			if body.ResetPreset != "" {
+				if cfg.PresetOverrides != nil {
+					delete(cfg.PresetOverrides, body.ResetPreset)
+				}
+				baseCfg := cfg
+				baseCfg.PresetOverrides = nil
+				for _, p := range models.BuildPresets(baseCfg) {
+					if p.ID == body.ResetPreset {
+						if cfg.ActivePreset == body.ResetPreset || body.ActivePreset == body.ResetPreset {
+							cfg.Flags = p.DefaultFlags
+							if cfg.Flags == "" {
+								cfg.Flags = p.Flags
+							}
+						}
+						break
+					}
+				}
+			} else if body.Flags != nil {
+				cfg.Flags = *body.Flags
+			}
+
 			if body.ServerPort > 0 && body.ServerPort <= 65535 && body.ServerPort != 18434 {
 				cfg.ServerPort = body.ServerPort
 				cfg.Flags = config.SetPortInFlags(cfg.Flags, body.ServerPort)
 			} else {
 				cfg.ServerPort = config.ParsePortFromFlags(cfg.Flags, cfg.ServerPort)
 			}
+
+			// Persist per-preset tuning overrides so switching models never wipes user customizations
+			if body.ResetPreset == "" && body.Flags != nil && cfg.ActivePreset != "" {
+				if cfg.PresetOverrides == nil {
+					cfg.PresetOverrides = map[string]string{}
+				}
+				baseCfg := cfg
+				baseCfg.PresetOverrides = nil
+				var factoryFlags string
+				for _, p := range models.BuildPresets(baseCfg) {
+					if p.ID == cfg.ActivePreset {
+						factoryFlags = p.DefaultFlags
+						if factoryFlags == "" {
+							factoryFlags = p.Flags
+						}
+						break
+					}
+				}
+				if factoryFlags != "" && config.NormalizeFlags(cfg.Flags) == config.NormalizeFlags(factoryFlags) {
+					delete(cfg.PresetOverrides, cfg.ActivePreset)
+				} else if strings.TrimSpace(cfg.Flags) != "" {
+					cfg.PresetOverrides[cfg.ActivePreset] = cfg.Flags
+				}
+			}
+
 			if err := config.Save(a.dataDir, cfg); err != nil {
 				writeJSON(w, 500, map[string]any{"ok": false, "error": err.Error()})
 				return
@@ -573,8 +618,12 @@ func (a *App) registerRoutes(mux *http.ServeMux) {
 			writeJSON(w, 200, map[string]any{
 				"ok":                true,
 				"serverPort":        cfg.ServerPort,
+				"flags":             cfg.Flags,
+				"activePreset":      cfg.ActivePreset,
 				"llamaServerExists": fileExists(cfg.LlamaServer),
 				"modelDirExists":    dirExists(cfg.ModelDir),
+				"presets":           models.BuildPresets(cfg),
+				"savedAt":           time.Now().Format("15:04:05"),
 			})
 			return
 		}
@@ -1376,6 +1425,7 @@ func (a *App) buildStatusPayload(snap telemetry.Snapshot) map[string]any {
 		"chatUrl":            fmt.Sprintf("http://127.0.0.1:%d", cfg.ServerPort),
 		"warning":            snap.Warning,
 		"lastError":          snap.LastError,
+		"lastErrorKind":      snap.LastErrorKind,
 		"serverPath":         cfg.LlamaServer,
 		"modelDir":           cfg.ModelDir,
 		"serverExists":       fileExists(cfg.LlamaServer),

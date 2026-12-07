@@ -13,18 +13,19 @@ import (
 
 const (
 	DefaultQwen4_64K = `-m Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf --mmproj mmproj-F16.gguf --port 9931 --host 127.0.0.1 --alias qwen4 --jinja --parallel 1 -ngl 99 -fit off -fa on -c 64000 -ctk q4_0 -ctv q4_0 -ncmoe 40 --moe-cache-mib 2048 --moe-cache-cpu-share 0.95 -b 2048 -ub 2048 --cache-ram 0 --load-mode mmap --lazy-mode on -ot "per_layer_token_embd=CPU,token_embd.weight=CPU" -t 6 -tb 16 --temp 1.0 --top-p 0.95 --top-k 20 --min-p 0.0 --metrics`
-	DefaultGemma     = `-m Gemma-4-E4B-Uncensored-HauhauCS-Aggressive-Q6_K_P.gguf --port 9931 --host 127.0.0.1 --alias gemma --jinja --parallel 1 -ngl 99 -c 16384 -fa on --temp 1.0 --metrics`
+	DefaultGemma     = `-m Gemma-4-E4B-Uncensored-HauhauCS-Aggressive-Q6_K_P.gguf --port 9931 --host 127.0.0.1 --alias gemma --jinja --parallel 1 --fit on -c 16384 -fa on --temp 1.0 --metrics`
 )
 
 type Config struct {
-	LlamaServer  string `json:"llamaServer"`
-	ModelDir     string `json:"modelDir"`
-	Flags        string `json:"flags"`
-	ServerPort   int    `json:"serverPort"`
-	UIPort       int    `json:"uiPort"`
-	ActivePreset string `json:"activePreset"`
-	Host         string `json:"host"`
-	HFToken      string `json:"hfToken"`
+	LlamaServer     string            `json:"llamaServer"`
+	ModelDir        string            `json:"modelDir"`
+	Flags           string            `json:"flags"`
+	ServerPort      int               `json:"serverPort"`
+	UIPort          int               `json:"uiPort"`
+	ActivePreset    string            `json:"activePreset"`
+	PresetOverrides map[string]string `json:"presetOverrides,omitempty"`
+	Host            string            `json:"host"`
+	HFToken         string            `json:"hfToken"`
 }
 
 type InstallDefaults struct {
@@ -185,7 +186,7 @@ func DetectDefaultModelDir(dataDir string) string {
 func Default(dataDir string) Config {
 	modelDir := DetectDefaultModelDir(dataDir)
 	server := DetectLlamaServer(dataDir, modelDir)
-	flags := "--port 9931 --host 127.0.0.1 --jinja --parallel 1 -ngl 99 -fa on -c 16384 --metrics"
+	flags := "--port 9931 --host 127.0.0.1 --jinja --parallel 1 --fit on -fa on -c 16384 --metrics"
 	active := ""
 	if fileExists(filepath.Join(modelDir, "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf")) {
 		flags = DefaultQwen4_64K
@@ -231,6 +232,14 @@ func Load(dataDir string) Config {
 			}
 			if loaded.ActivePreset != "" {
 				cfg.ActivePreset = loaded.ActivePreset
+			}
+			if len(loaded.PresetOverrides) > 0 {
+				cfg.PresetOverrides = make(map[string]string, len(loaded.PresetOverrides))
+				for k, v := range loaded.PresetOverrides {
+					if strings.TrimSpace(k) != "" && strings.TrimSpace(v) != "" {
+						cfg.PresetOverrides[k] = v
+					}
+				}
 			}
 			if loaded.Host != "" {
 				cfg.Host = loaded.Host

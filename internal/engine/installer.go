@@ -103,6 +103,7 @@ type Status struct {
 	LatestTag         string          `json:"latestTag,omitempty"`
 	LatestBuildNum    int             `json:"latestBuildNum,omitempty"`
 	UpdateAvailable   bool            `json:"updateAvailable"`
+	MinorUpdateTag    string          `json:"minorUpdateTag,omitempty"`
 	AutoInstallWanted bool            `json:"autoInstallWanted"`
 	GPUName           string          `json:"gpuName,omitempty"`
 	GPUDriver         string          `json:"gpuDriver,omitempty"`
@@ -1109,8 +1110,14 @@ func (in *Installer) buildStatus(cfg config.Config, specs platform.SystemSpecs, 
 	}
 
 	updateAvail := false
+	minorUpdateTag := ""
 	if doc.Installed && doc.InstalledBuildNum > 0 && latestNum > doc.InstalledBuildNum {
-		updateAvail = true
+		// Upstream llama.cpp publishes 8-15 minor tags daily; avoid nagging users for routine hourly commits
+		if latestNum-doc.InstalledBuildNum >= 35 {
+			updateAvail = true
+		} else {
+			minorUpdateTag = latestTag
+		}
 	}
 
 	if doc.Installed && doc.InstalledVariant != "" && len(variants) > 0 {
@@ -1159,6 +1166,7 @@ func (in *Installer) buildStatus(cfg config.Config, specs platform.SystemSpecs, 
 		LatestTag:        latestTag,
 		LatestBuildNum:   latestNum,
 		UpdateAvailable:  updateAvail,
+		MinorUpdateTag:   minorUpdateTag,
 		GPUName:          specs.GPUName,
 		GPUDriver:        specs.GPUDriver,
 		CUDAMaxVer:       specs.CUDAMaxVer,

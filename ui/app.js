@@ -17,6 +17,7 @@
     presets: [],
     selectedPresetId: null,
     configDirty: false,
+    lastSavedAt: "",
     busyPower: false,
     activeView: "overview",
     advisorReport: null,
@@ -416,7 +417,7 @@
     // Auto-sync cfgExe whenever backend updates serverPath (e.g. after managed engine install)
     const nowInst = !!(engInfo && engInfo.installing);
     if (state.wasEngineInstalling && !nowInst) {
-      loadConfig();
+      loadConfig({ preserveDirty: true });
       loadEngineStatus();
     }
     state.wasEngineInstalling = nowInst;
@@ -602,6 +603,7 @@
     updateReadinessCard(s, effectiveStatus);
     renderAlertStrip(s, effectiveStatus);
     renderEngineStrip(s);
+    updateSaveStatePill();
 
     // Telemetry 1: Generation Speed (with plain-English words/sec!)
     const liveTps = s.tokensPerSec || state.clientTps;
@@ -708,7 +710,14 @@
       strip.dataset.kind = "error";
       $("alertIcon").textContent = "!";
       $("alertText").textContent = s.lastError;
-      actions.innerHTML = `<button class="mini-btn" id="alViewLog">View Logs</button><button class="mini-btn" id="alDismissErr">Dismiss</button>`;
+      const isOOM = s.lastErrorKind === "oom" || /out of gpu memory|out of memory|cudamalloc/i.test(s.lastError);
+      const isArch = s.lastErrorKind === "arch" || /unknown model architecture|architecture not supported/i.test(s.lastError);
+      const extraBtn = isOOM
+        ? `<button class="mini-btn accent" id="alAutoFixOom">⚡ Auto-Fix Memory &amp; Launch</button>`
+        : (isArch ? `<button class="mini-btn accent" id="alOpenEngine">↑ Update Engine</button>` : "");
+      actions.innerHTML = `${extraBtn}<button class="mini-btn" id="alViewLog">View Logs</button><button class="mini-btn" id="alDismissErr">Dismiss</button>`;
+      if ($("alAutoFixOom")) $("alAutoFixOom").onclick = autoFixMemoryAndLaunch;
+      if ($("alOpenEngine")) $("alOpenEngine").onclick = () => switchView("engine");
       $("alViewLog").onclick = () => switchView("console");
       $("alDismissErr").onclick = async () => { await apiFetch("/api/clear-error", { method: "POST" }, true); await pollStatus(); };
       return;
@@ -965,9 +974,12 @@
 
       let actionsHtml = "";
       if (v.installed && v.upToDate) {
+        const optMinor = eng.minorUpdateTag
+          ? `<button type="button" class="mini-btn btn-inst-var" title="Optional minor upstream commit release" ${eng.installing ? "disabled" : ""}>Update (${escHtml(eng.minorUpdateTag)})</button>`
+          : `<button type="button" class="mini-btn btn-reinst-var" title="Cleanly re-download and reinstall this stack" ${eng.installing ? "disabled" : ""}>Reinstall</button>`;
         actionsHtml = `
-          <button type="button" class="mini-btn ok" disabled>✓ Installed (Up to Date)</button>
-          <button type="button" class="mini-btn btn-reinst-var" title="Cleanly re-download and reinstall this stack" ${eng.installing ? "disabled" : ""}>Reinstall</button>
+          <button type="button" class="mini-btn ok" disabled>✓ Installed (${eng.minorUpdateTag ? "Current" : "Up to Date"})</button>
+          ${optMinor}
         `;
       } else if (v.installed && !v.upToDate) {
         actionsHtml = `
@@ -1235,7 +1247,7 @@
       renderDownloadsQueue();
       if (newlyCompleted) {
         await loadLocalModels();
-        await loadConfig();
+        await loadConfig({ preserveDirty: true });
         if (state.hfSelectedRepo) loadHfRepo(state.hfSelectedRepo);
       }
     } catch {}
@@ -1332,6 +1344,7 @@
         </div>
         <div class="lc-right">
           <span class="lc-size">${Number(m.sizeGB || 0).toFixed(2)} GB</span>
+          ${matchingPreset ? `<button class="mini-btn btn-tune-model" title="Customize context window, GPU layers, and flags for this model">⚙ Tune</button>` : ""}
           ${canUse ? `<button class="mini-btn btn-use-model" title="Select as active preset without restarting">Select</button>` : ""}
           ${canUse ? `<button class="mini-btn accent btn-launch-model" title="Select and start/switch AI server to this model">Load &amp; Launch</button>` : ""}
           <button class="mini-btn danger btn-del-model">Delete</button>
@@ -1361,6 +1374,20 @@
         }
       };
 
+      const btnTune = card.querySelector(".btn-tune-model");
+      if (btnTune && matchingPreset) {
+        btnTune.onclick = () => {
+          if (state.selectedPresetId !== matchingPreset.id) {
+            state.selectedPresetId = matchingPreset.id;
+            $("cfgFlags").value = matchingPreset.flags;
+            syncControlsFromFlags(matchingPreset.flags);
+            renderPresetCards();
+            renderPresetDropdown();
+            markConfigDirty(false);
+          }
+          switchView("config");
+        };
+      }
       const btnUse = card.querySelector(".btn-use-model");
       if (btnUse && matchingPreset) btnUse.onclick = () => applyPreset(false);
       const btnLaunch = card.querySelector(".btn-launch-model");
@@ -1836,28 +1863,49 @@
     const pages = Math.max(1, Math.round(words / 350));
 
     const ramTotalGB = (state.status && state.status.ramTotalGB) || (state.advisorReport && state.advisorReport.hardware && state.advisorReport.hardware.ramTotalGB) || 0;
+    const vramTotalGB = (state.status && state.status.vramTotalMiB) ? (state.status.vramTotalMiB / 1024) : 0;
+    const isUnified = !!(state.status && state.status.unifiedMemory);
+    const curFlags = ($("cfgFlags") && $("cfgFlags").value) || "";
+    const curNgl = readFlagVal(curFlags, /(?:^|\s)(?:-ngl|--n-gpu-layers|--gpu-layers)\s+(\S+)/);
+    const curNcmoe = readFlagVal(curFlags, /(?:^|\s)(?:-ncmoe|--n-cpu-moe)\s+(\d+)/);
+    const rigidFullGpu = curNgl !== "" && curNgl !== "auto" && (curNgl === "all" || parseInt(curNgl, 10) >= 90) && !curNcmoe;
+    const vramOverflowRisk = !isUnified && vramTotalGB > 0 && rigidFullGpu && ((meta.sizeGB || 0) + kvGB > vramTotalGB * 0.92);
+
     const exceedsNative = maxCtx > 0 && ctxVal > maxCtx;
     const needQ4Hint = ctxVal >= 262144 && kv !== "q4_0";
     const heavyMem = ramTotalGB > 0 && kvGB > ramTotalGB * 0.6;
 
-    bar.className = "ctx-footprint" + (exceedsNative || heavyMem ? " heavy" : (needQ4Hint ? " warn" : ""));
+    bar.className = "ctx-footprint" + (exceedsNative || heavyMem || vramOverflowRisk ? " heavy" : (needQ4Hint ? " warn" : ""));
     const kvStr = kvGB >= 10 ? kvGB.toFixed(1) : kvGB.toFixed(2);
     let extraNote = "";
     if (exceedsNative) {
       extraNote = ` · ⚠ Exceeds model native ${fmtCtxShort(maxCtx)} limit`;
+    } else if (vramOverflowRisk) {
+      extraNote = ` · ⚠ Exceeds ${vramTotalGB.toFixed(0)} GB VRAM with -ngl ${curNgl} — enable Auto-Fit (--fit on)`;
     } else if (heavyMem) {
       extraNote = kv === "q4_0"
         ? ` · Heavy for ${ramTotalGB.toFixed(0)} GB RAM (consider a smaller context window)`
         : ` · Heavy for ${ramTotalGB.toFixed(0)} GB RAM (try q4_0 KV or lower context)`;
     }
-    const q4Btn = needQ4Hint
-      ? `<button type="button" class="mini-btn accent" id="btnQuickQ4Kv" style="height:22px;font-size:10.5px;">Enable q4_0 KV Compression</button>`
-      : "";
+    const actionBtns = [];
+    if (vramOverflowRisk) {
+      actionBtns.push(`<button type="button" class="mini-btn accent" id="btnQuickAutoFit" style="height:22px;font-size:10.5px;">Enable Auto-Fit (--fit on)</button>`);
+    }
+    if (needQ4Hint) {
+      actionBtns.push(`<button type="button" class="mini-btn accent" id="btnQuickQ4Kv" style="height:22px;font-size:10.5px;">Enable q4_0 KV Compression</button>`);
+    }
 
     bar.innerHTML = `
       <span class="ctx-fp-text">≈ <strong>${fmtInt(words)}</strong> words (~${fmtInt(pages)} pages) · Est. KV cache: <strong>~${kvStr} GB</strong> (${escHtml(kvLabel)})${escHtml(extraNote)}</span>
-      ${q4Btn}
+      <span style="display:inline-flex;gap:5px;flex-wrap:wrap;">${actionBtns.join("")}</span>
     `;
+    const btnFit = $("btnQuickAutoFit");
+    if (btnFit) {
+      btnFit.onclick = () => {
+        applyTunerChange("ngl", "auto");
+        toast("Enabled Auto-Fit (--fit on) so GPU layers spill safely to RAM instead of OOM");
+      };
+    }
     const btn = $("btnQuickQ4Kv");
     if (btn) {
       btn.onclick = () => {
@@ -1870,7 +1918,7 @@
   function syncControlsFromFlags(flags) {
     const ctx = readFlagVal(flags, /(?:^|\s)(?:-c|--ctx-size)\s+(\d+)/);
     const port = readFlagVal(flags, /(?:^|\s)(?:--port|-p)\s+(\d+)/);
-    const ngl = readFlagVal(flags, /(?:^|\s)(?:-ngl|--n-gpu-layers)\s+(\d+)/);
+    const ngl = readFlagVal(flags, /(?:^|\s)(?:-ngl|--n-gpu-layers|--gpu-layers)\s+(\S+)/);
     const ncmoe = readFlagVal(flags, /(?:^|\s)(?:-ncmoe|--n-cpu-moe)\s+(\d+)/);
     const t = readFlagVal(flags, /(?:^|\s)(?:-t|--threads)\s+(\d+)/);
     const tb = readFlagVal(flags, /(?:^|\s)(?:-tb|--threads-batch)\s+(\d+)/);
@@ -1879,16 +1927,16 @@
     const topP = readFlagVal(flags, /(?:^|\s)--top-p\s+([0-9.]+)/);
     const topK = readFlagVal(flags, /(?:^|\s)--top-k\s+(\d+)/);
 
-    $("tuneCtx").value = ctx;
-    $("tunePort").value = port || "9931";
-    $("tuneNgl").value = ngl;
-    $("tuneNcmoe").value = ncmoe;
-    $("tuneT").value = t;
-    $("tuneTb").value = tb;
+    if (document.activeElement !== $("tuneCtx")) $("tuneCtx").value = ctx;
+    if (document.activeElement !== $("tunePort")) $("tunePort").value = port || "9931";
+    if (document.activeElement !== $("tuneNgl")) $("tuneNgl").value = ngl === "auto" ? "" : ngl;
+    if (document.activeElement !== $("tuneNcmoe")) $("tuneNcmoe").value = ncmoe;
+    if (document.activeElement !== $("tuneT")) $("tuneT").value = t;
+    if (document.activeElement !== $("tuneTb")) $("tuneTb").value = tb;
     $("tuneKv").value = kv;
-    $("tuneTemp").value = temp;
-    $("tuneTopP").value = topP;
-    $("tuneTopK").value = topK;
+    if (document.activeElement !== $("tuneTemp")) $("tuneTemp").value = temp;
+    if (document.activeElement !== $("tuneTopP")) $("tuneTopP").value = topP;
+    if (document.activeElement !== $("tuneTopK")) $("tuneTopK").value = topK;
 
     renderContextChips(ctx);
     updateContextFootprint(parseInt(ctx, 10) || 0, kv);
@@ -1897,9 +1945,29 @@
   function applyTunerChange(kind, val) {
     let f = $("cfgFlags").value;
     const v = String(val || "").trim();
-    if (kind === "ctx") f = upsertFlag(f, /(^|\s)(?:-c|--ctx-size)\s+\d+/, v ? `-c ${v}` : "");
+    if (kind === "ctx") {
+      f = upsertFlag(f, /(^|\s)(?:-c|--ctx-size)\s+\d+/, v ? `-c ${v}` : "");
+      // When selecting ultra-long context (>=256K) on tight discrete VRAM without MoE offload, enable Auto-Fit + Q4 KV
+      const ctxNum = parseInt(v, 10) || 0;
+      const vramGB = (state.status && state.status.vramTotalMiB) ? (state.status.vramTotalMiB / 1024) : 0;
+      const isUnified = !!(state.status && state.status.unifiedMemory);
+      const hasNcmoe = /(?:^|\s)(?:-ncmoe|--n-cpu-moe)\s+\d+/.test(f);
+      if (ctxNum >= 262144 && !isUnified && vramGB > 0 && vramGB <= 16 && !hasNcmoe) {
+        f = upsertFlag(f, /(^|\s)(?:-ngl|--n-gpu-layers|--gpu-layers)\s+\S+/, "");
+        f = upsertFlag(f, /(^|\s)(?:-fit|--fit)\s+\S+/, "--fit on");
+        f = upsertFlag(f, /(^|\s)(?:-ctk|--cache-type-k)\s+\S+/, "-ctk q4_0");
+        f = upsertFlag(f, /(^|\s)(?:-ctv|--cache-type-v)\s+\S+/, "-ctv q4_0");
+      }
+    }
     else if (kind === "port") f = upsertFlag(f, /(^|\s)(?:--port|-p)\s+\d+/, v ? `--port ${v}` : "");
-    else if (kind === "ngl") f = upsertFlag(f, /(^|\s)(?:-ngl|--n-gpu-layers)\s+\d+/, v ? `-ngl ${v}` : "");
+    else if (kind === "ngl") {
+      if (!v || v.toLowerCase() === "auto") {
+        f = upsertFlag(f, /(^|\s)(?:-ngl|--n-gpu-layers|--gpu-layers)\s+\S+/, "");
+        f = upsertFlag(f, /(^|\s)(?:-fit|--fit)\s+\S+/, "--fit on");
+      } else {
+        f = upsertFlag(f, /(^|\s)(?:-ngl|--n-gpu-layers|--gpu-layers)\s+\S+/, `-ngl ${v}`);
+      }
+    }
     else if (kind === "ncmoe") f = upsertFlag(f, /(^|\s)(?:-ncmoe|--n-cpu-moe)\s+\d+/, v ? `-ncmoe ${v}` : "");
     else if (kind === "t") f = upsertFlag(f, /(^|\s)(?:-t|--threads)\s+\d+/, v ? `-t ${v}` : "");
     else if (kind === "tb") f = upsertFlag(f, /(^|\s)(?:-tb|--threads-batch)\s+\d+/, v ? `-tb ${v}` : "");
@@ -1916,75 +1984,155 @@
 
   function applySmartProfile(profile) {
     let f = $("cfgFlags").value;
+    const vramGB = (state.status && state.status.vramTotalMiB) ? (state.status.vramTotalMiB / 1024) : 0;
+    const isUnified = !!(state.status && state.status.unifiedMemory);
+    const hasNcmoe = /(?:^|\s)(?:-ncmoe|--n-cpu-moe)\s+\d+/.test(f);
+    const meta = getActiveModelMeta();
+    const tightVram = !isUnified && vramGB > 0 && !hasNcmoe && ((meta.sizeGB || 0) + 1.5 > vramGB);
+
     if (profile === "speed") {
-      f = upsertFlag(f, /(^|\s)(?:-ngl|--n-gpu-layers)\s+\d+/, "-ngl 99");
+      if (tightVram) {
+        f = upsertFlag(f, /(^|\s)(?:-ngl|--n-gpu-layers|--gpu-layers)\s+\S+/, "");
+        f = upsertFlag(f, /(^|\s)(?:-fit|--fit)\s+\S+/, "--fit on");
+      } else {
+        f = upsertFlag(f, /(^|\s)(?:-ngl|--n-gpu-layers|--gpu-layers)\s+\S+/, "-ngl 99");
+      }
       f = upsertFlag(f, /(^|\s)(?:-fa|--flash-attn)\s+\S+/, "-fa on");
       f = upsertFlag(f, /(^|\s)(?:-c|--ctx-size)\s+\d+/, "-c 16384");
       f = upsertFlag(f, /(^|\s)(?:-ctk|--cache-type-k)\s+\S+/, "-ctk q8_0");
       f = upsertFlag(f, /(^|\s)(?:-ctv|--cache-type-v)\s+\S+/, "-ctv q8_0");
-      toast("Applied ⚡ Max GPU Speed profile — click Save & Restart to apply");
+      toast("Applied ⚡ Max GPU Speed profile — click Save Changes or Save & Restart");
     } else if (profile === "balanced") {
-      f = upsertFlag(f, /(^|\s)(?:-ngl|--n-gpu-layers)\s+\d+/, "-ngl 99");
+      f = upsertFlag(f, /(^|\s)(?:-ngl|--n-gpu-layers|--gpu-layers)\s+\S+/, "");
+      f = upsertFlag(f, /(^|\s)(?:-fit|--fit)\s+\S+/, "--fit on");
       f = upsertFlag(f, /(^|\s)(?:-fa|--flash-attn)\s+\S+/, "-fa on");
-      f = upsertFlag(f, /(^|\s)(?:-c|--ctx-size)\s+\d+/, "-c 32000");
+      f = upsertFlag(f, /(^|\s)(?:-c|--ctx-size)\s+\d+/, "-c 32768");
       f = upsertFlag(f, /(^|\s)(?:-ctk|--cache-type-k)\s+\S+/, "-ctk q8_0");
       f = upsertFlag(f, /(^|\s)(?:-ctv|--cache-type-v)\s+\S+/, "-ctv q8_0");
-      toast("Applied ⚖ Balanced 32K profile — click Save & Restart to apply");
+      toast("Applied ⚖ Balanced 32K Auto-Fit profile — click Save Changes");
     } else if (profile === "context") {
-      f = upsertFlag(f, /(^|\s)(?:-ngl|--n-gpu-layers)\s+\d+/, "-ngl 99");
+      if (!hasNcmoe) {
+        f = upsertFlag(f, /(^|\s)(?:-ngl|--n-gpu-layers|--gpu-layers)\s+\S+/, "");
+        f = upsertFlag(f, /(^|\s)(?:-fit|--fit)\s+\S+/, "--fit on");
+      }
       f = upsertFlag(f, /(^|\s)(?:-fa|--flash-attn)\s+\S+/, "-fa on");
       f = upsertFlag(f, /(^|\s)(?:-c|--ctx-size)\s+\d+/, "-c 65536");
       f = upsertFlag(f, /(^|\s)(?:-ctk|--cache-type-k)\s+\S+/, "-ctk q4_0");
       f = upsertFlag(f, /(^|\s)(?:-ctv|--cache-type-v)\s+\S+/, "-ctv q4_0");
-      toast("Applied 📚 64K Long Context profile (Q4 KV compression)");
+      toast("Applied 📚 64K Long Context profile (Auto-Fit + Q4 KV)");
     } else if (profile === "maxctx") {
-      const meta = getActiveModelMeta();
       const targetCtx = meta.maxContext > 0 ? meta.maxContext : 131072;
-      f = upsertFlag(f, /(^|\s)(?:-ngl|--n-gpu-layers)\s+\d+/, "-ngl 99");
+      if (!hasNcmoe && !isUnified) {
+        f = upsertFlag(f, /(^|\s)(?:-ngl|--n-gpu-layers|--gpu-layers)\s+\S+/, "");
+        f = upsertFlag(f, /(^|\s)(?:-fit|--fit)\s+\S+/, "--fit on");
+      }
       f = upsertFlag(f, /(^|\s)(?:-fa|--flash-attn)\s+\S+/, "-fa on");
       f = upsertFlag(f, /(^|\s)(?:-c|--ctx-size)\s+\d+/, `-c ${targetCtx}`);
       f = upsertFlag(f, /(^|\s)(?:-ctk|--cache-type-k)\s+\S+/, "-ctk q4_0");
       f = upsertFlag(f, /(^|\s)(?:-ctv|--cache-type-v)\s+\S+/, "-ctv q4_0");
-      toast(`Applied 🌌 ${fmtCtxShort(targetCtx)} Max Context profile (Q4 KV compression + Flash Attn)`);
+      toast(`Applied 🌌 ${fmtCtxShort(targetCtx)} Max Context profile (Auto-Fit + Q4 KV)`);
     } else if (profile === "unified") {
-      f = upsertFlag(f, /(^|\s)(?:-ngl|--n-gpu-layers)\s+\d+/, "-ngl 99");
+      f = upsertFlag(f, /(^|\s)(?:-ngl|--n-gpu-layers|--gpu-layers)\s+\S+/, "-ngl 99");
       f = upsertFlag(f, /(^|\s)(?:-fa|--flash-attn)\s+\S+/, "-fa on");
       f = upsertFlag(f, /(^|\s)(?:-c|--ctx-size)\s+\d+/, "-c 32768");
       f = upsertFlag(f, /(^|\s)(?:-ctk|--cache-type-k)\s+\S+/, "-ctk q8_0");
       f = upsertFlag(f, /(^|\s)(?:-ctv|--cache-type-v)\s+\S+/, "-ctv q8_0");
       toast("Applied 🔋 Unified / ARM Optimal profile (32K + Flash Attn + Q8 KV)");
     } else if (profile === "safe") {
+      f = upsertFlag(f, /(^|\s)(?:-ngl|--n-gpu-layers|--gpu-layers)\s+\S+/, "");
+      f = upsertFlag(f, /(^|\s)(?:-fit|--fit)\s+\S+/, "--fit on");
       f = upsertFlag(f, /(^|\s)(?:-fa|--flash-attn)\s+\S+/, "-fa on");
       f = upsertFlag(f, /(^|\s)(?:-c|--ctx-size)\s+\d+/, "-c 8192");
       f = upsertFlag(f, /(^|\s)(?:-ctk|--cache-type-k)\s+\S+/, "-ctk q4_0");
       f = upsertFlag(f, /(^|\s)(?:-ctv|--cache-type-v)\s+\S+/, "-ctv q4_0");
-      toast("Applied 🛡 Low-VRAM Safe Mode (8K context + Q4 cache)");
+      toast("Applied 🛡 Low-VRAM Safe Mode (8K Auto-Fit + Q4 cache)");
     }
     $("cfgFlags").value = f;
     syncControlsFromFlags(f);
     markConfigDirty(true);
   }
 
+  async function autoFixMemoryAndLaunch() {
+    let f = ($("cfgFlags") && $("cfgFlags").value) || (state.config && state.config.flags) || "";
+    if (!f) { toast("No launch flags loaded yet"); return; }
+
+    const curCtx = parseInt(readFlagVal(f, /(?:^|\s)(?:-c|--ctx-size)\s+(\d+)/), 10) || 16384;
+    const vramGB = (state.status && state.status.vramTotalMiB) ? (state.status.vramTotalMiB / 1024) : 8;
+    const hasNcmoe = /(?:^|\s)(?:-ncmoe|--n-cpu-moe)\s+\d+/.test(f);
+
+    // Step 1: Unlock llama-server's native --fit on VRAM fitter (remove rigid -ngl 99 unless using manual MoE recipe)
+    if (!hasNcmoe) {
+      f = upsertFlag(f, /(^|\s)(?:-ngl|--n-gpu-layers|--gpu-layers)\s+\S+/, "");
+      f = upsertFlag(f, /(^|\s)(?:-fit|--fit)\s+\S+/, "--fit on");
+    }
+    f = upsertFlag(f, /(^|\s)(?:-fa|--flash-attn)\s+\S+/, "-fa on");
+    f = upsertFlag(f, /(^|\s)(?:-ctk|--cache-type-k)\s+\S+/, "-ctk q4_0");
+    f = upsertFlag(f, /(^|\s)(?:-ctv|--cache-type-v)\s+\S+/, "-ctv q4_0");
+
+    // Step 2: Fit oversized context window safely to available GPU memory
+    let nextCtx = curCtx;
+    const safeCap = vramGB <= 10 ? 32768 : (vramGB <= 18 ? 65536 : 131072);
+    if (curCtx > safeCap) {
+      nextCtx = safeCap;
+    } else if (curCtx > 8192) {
+      nextCtx = Math.max(8192, Math.floor(curCtx / 2));
+    }
+    f = upsertFlag(f, /(^|\s)(?:-c|--ctx-size)\s+\d+/, `-c ${nextCtx}`);
+
+    $("cfgFlags").value = f;
+    syncControlsFromFlags(f);
+    toast(`Auto-Fixed VRAM: --fit on, q4_0 KV, ${fmtCtxShort(nextCtx)} context — launching…`);
+    await apiFetch("/api/clear-error", { method: "POST" }, false).catch(() => {});
+    const saved = await saveConfig(false);
+    if (saved) await togglePower();
+  }
+
+  function updateSaveStatePill() {
+    const el = $("cfgSaveState");
+    if (!el) return;
+    if (state.configDirty) {
+      el.className = "save-state-pill dirty";
+      el.title = "You have unsaved tuning changes — click Save Changes to persist to disk.";
+      setText(el, "● Unsaved changes");
+      return;
+    }
+    const s = state.status || {};
+    const running = s.status === "ready" || s.status === "generating" || s.status === "loading";
+    if (running && s.pendingRestart) {
+      el.className = "save-state-pill pending";
+      el.title = "Saved to disk. Click Save & Restart to apply to the running AI server.";
+      setText(el, "✓ Saved · Restart to apply");
+      return;
+    }
+    el.className = "save-state-pill saved";
+    el.title = "All preset changes are saved to config.json.";
+    setText(el, state.lastSavedAt ? `✓ Saved (${state.lastSavedAt})` : "✓ Saved");
+  }
+
   function markConfigDirty(dirty) {
     state.configDirty = dirty;
     $("dotConfigDirty").classList.toggle("hidden", !dirty);
+    updateSaveStatePill();
   }
 
-  async function loadConfig() {
+  async function loadConfig(opts) {
+    const preserveDirty = !!(opts && opts.preserveDirty && state.configDirty);
     try {
       const r = await apiFetch("/api/config", { cache: "no-store" }, false);
       const j = await r.json();
       state.config = j;
       state.presets = toArr(j.presets);
-      state.selectedPresetId = j.activePreset || (state.presets[0] && state.presets[0].id) || "";
-      $("cfgExe").value = j.llamaServer || "";
-      $("cfgDir").value = j.modelDir || "";
-      $("cfgFlags").value = j.flags || "";
-      syncControlsFromFlags(j.flags || "");
+      if (!preserveDirty) {
+        state.selectedPresetId = j.activePreset || (state.presets[0] && state.presets[0].id) || "";
+        $("cfgExe").value = j.llamaServer || "";
+        $("cfgDir").value = j.modelDir || "";
+        $("cfgFlags").value = j.flags || "";
+        syncControlsFromFlags(j.flags || "");
+        markConfigDirty(false);
+      }
       updatePathBadges(j.llamaServerExists, j.modelDirExists);
       renderPresetDropdown();
       renderPresetCards();
-      markConfigDirty(false);
     } catch {}
   }
 
@@ -2030,9 +2178,14 @@
           ${p.context ? `<span class="pc-tag">${escHtml(fmtCtxShort(p.context))} ctx</span>` : ""}
           ${p.maxContext && p.maxContext > (p.context || 0) ? `<span class="pc-tag">Max ${escHtml(fmtCtxShort(p.maxContext))}</span>` : ""}
           ${p.vision ? `<span class="pc-tag">Vision</span>` : ""}
+          ${p.customized ? `<span class="pc-tag custom">Customized</span>` : ""}
         </div>
       `;
       card.onclick = () => {
+        if (p.id === state.selectedPresetId) {
+          // Do not overwrite user's unsaved edits when clicking the already-active preset card
+          return;
+        }
         state.selectedPresetId = p.id;
         $("cfgFlags").value = p.flags;
         syncControlsFromFlags(p.flags);
@@ -2054,6 +2207,7 @@
       serverPort: portNum,
       activePreset: state.selectedPresetId || ""
     };
+    const btnSave = $("btnSaveConfig");
     try {
       const r = await apiFetch("/api/config", {
         method: "POST",
@@ -2062,15 +2216,58 @@
       }, true);
       const j = await r.json();
       if (!j.ok) { toast(j.error || "Save failed"); return false; }
+      if (Array.isArray(j.presets)) {
+        state.presets = j.presets;
+        renderPresetCards();
+        renderPresetDropdown();
+      }
+      if (j.savedAt) state.lastSavedAt = j.savedAt;
       updatePathBadges(j.llamaServerExists, j.modelDirExists);
       markConfigDirty(false);
       await pollStatus();
-      if (andRestart) await restartServer();
-      else toast("Configuration saved");
+      updateSaveStatePill();
+      if (andRestart) {
+        await restartServer();
+      } else {
+        const running = state.status && (state.status.status === "ready" || state.status.status === "generating");
+        toast(running ? "Saved to disk! Click Save & Restart Server to apply to the running model." : "Saved changes to disk!");
+        if (btnSave) {
+          btnSave.textContent = "✓ Saved!";
+          clearTimeout(saveConfig._t);
+          saveConfig._t = setTimeout(() => { btnSave.textContent = "Save Changes"; }, 1800);
+        }
+      }
       return true;
     } catch {
       toast("Failed to save configuration");
       return false;
+    }
+  }
+
+  async function resetActivePreset() {
+    const id = state.selectedPresetId;
+    if (!id) return;
+    try {
+      const r = await apiFetch("/api/config", {
+        method: "POST",
+        headers: { "Content-Type": "application/json; charset=utf-8" },
+        body: JSON.stringify({ resetPreset: id, activePreset: id })
+      }, true);
+      const j = await r.json();
+      if (!j.ok) { toast(j.error || "Reset failed"); return; }
+      if (Array.isArray(j.presets)) state.presets = j.presets;
+      if (j.flags) {
+        $("cfgFlags").value = j.flags;
+        syncControlsFromFlags(j.flags);
+      }
+      if (j.savedAt) state.lastSavedAt = j.savedAt;
+      renderPresetCards();
+      renderPresetDropdown();
+      markConfigDirty(false);
+      await pollStatus();
+      toast("Restored factory default flags for this preset");
+    } catch {
+      toast("Could not reset preset");
     }
   }
 
@@ -3222,24 +3419,21 @@ curl ${origin}/v1/messages \\
     const chip = e.target.closest(".ctx-chip");
     if (chip && chip.dataset.ctx) applyTunerChange("ctx", chip.dataset.ctx);
   });
-  $("tuneCtx").onchange = (e) => applyTunerChange("ctx", e.target.value);
-  $("tunePort").onchange = (e) => applyTunerChange("port", e.target.value);
+  $("tuneCtx").oninput = (e) => applyTunerChange("ctx", e.target.value);
+  $("tunePort").oninput = (e) => applyTunerChange("port", e.target.value);
   $("tuneKv").onchange = (e) => applyTunerChange("kv", e.target.value);
-  $("tuneNgl").onchange = (e) => applyTunerChange("ngl", e.target.value);
-  $("tuneNcmoe").onchange = (e) => applyTunerChange("ncmoe", e.target.value);
-  $("tuneT").onchange = (e) => applyTunerChange("t", e.target.value);
-  $("tuneTb").onchange = (e) => applyTunerChange("tb", e.target.value);
-  $("tuneTemp").onchange = (e) => applyTunerChange("temp", e.target.value);
-  $("tuneTopP").onchange = (e) => applyTunerChange("topP", e.target.value);
-  $("tuneTopK").onchange = (e) => applyTunerChange("topK", e.target.value);
+  $("tuneNgl").oninput = (e) => applyTunerChange("ngl", e.target.value);
+  $("tuneNcmoe").oninput = (e) => applyTunerChange("ncmoe", e.target.value);
+  $("tuneT").oninput = (e) => applyTunerChange("t", e.target.value);
+  $("tuneTb").oninput = (e) => applyTunerChange("tb", e.target.value);
+  $("tuneTemp").oninput = (e) => applyTunerChange("temp", e.target.value);
+  $("tuneTopP").oninput = (e) => applyTunerChange("topP", e.target.value);
+  $("tuneTopK").oninput = (e) => applyTunerChange("topK", e.target.value);
   $("cfgFlags").oninput = () => { syncControlsFromFlags($("cfgFlags").value); markConfigDirty(true); };
   $("cfgExe").oninput = () => markConfigDirty(true);
   $("cfgDir").oninput = () => markConfigDirty(true);
   $("btnRefreshPresets").onclick = async () => { await loadConfig(); await loadLocalModels(); toast("Model directory rescanned"); };
-  $("btnResetPreset").onclick = () => {
-    const p = state.presets.find((x) => x.id === state.selectedPresetId);
-    if (p) { $("cfgFlags").value = p.flags; syncControlsFromFlags(p.flags); markConfigDirty(true); toast("Reset flags to preset default"); }
-  };
+  $("btnResetPreset").onclick = resetActivePreset;
   $("btnCreateShortcut").onclick = async () => {
     try {
       const r = await apiFetch("/api/create-shortcut", { method: "POST" }, true);

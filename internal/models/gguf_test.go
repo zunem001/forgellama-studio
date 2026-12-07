@@ -69,3 +69,37 @@ func TestInspectGGUFHeaderParses1MContextPastLargeArrays(t *testing.T) {
 		t.Fatalf("expected FormatContextShort(1048576)=1M, got %q", got)
 	}
 }
+
+func TestInspectGGUFPerLayerHeadCountKVArray(t *testing.T) {
+	var buf bytes.Buffer
+	buf.WriteString("GGUF")
+	_ = binary.Write(&buf, binary.LittleEndian, uint32(3))
+	_ = binary.Write(&buf, binary.LittleEndian, uint64(0))
+	_ = binary.Write(&buf, binary.LittleEndian, uint64(6))
+
+	appendGGUFKVString(&buf, "general.architecture", "hybrid_moe")
+	appendGGUFKVU32(&buf, "hybrid_moe.context_length", 1048576)
+	appendGGUFKVU32(&buf, "hybrid_moe.block_count", 8)
+	appendGGUFKVU32(&buf, "hybrid_moe.attention.key_length", 128)
+	appendGGUFKVU32(&buf, "hybrid_moe.attention.value_length", 128)
+
+	// Per-layer array: only 2 of 8 layers have 2 KV heads (sum = 4)
+	appendGGUFString(&buf, "hybrid_moe.attention.head_count_kv")
+	_ = binary.Write(&buf, binary.LittleEndian, ggufTypeArray)
+	_ = binary.Write(&buf, binary.LittleEndian, ggufTypeUint32)
+	_ = binary.Write(&buf, binary.LittleEndian, uint64(8))
+	for _, h := range []uint32{0, 0, 0, 2, 0, 0, 0, 2} {
+		_ = binary.Write(&buf, binary.LittleEndian, h)
+	}
+
+	p := filepath.Join(t.TempDir(), "hybrid-test.gguf")
+	if err := os.WriteFile(p, buf.Bytes(), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	meta := InspectGGUFHeader(p)
+	// Exact: sum(4) * (128 + 128) * 2 = 2048 bytes/token F16
+	if meta.KVBytesPerTokenF16 != 2048 {
+		t.Fatalf("expected exact array KVBytesPerTokenF16=2048, got %d", meta.KVBytesPerTokenF16)
+	}
+}
