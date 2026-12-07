@@ -92,12 +92,12 @@ jobs:
       - name: Package macOS Apple Silicon (arm64) .app & .dmg
         run: |
           chmod +x ./installer/macos/package-macos.sh
-          ./installer/macos/package-macos.sh arm64 1.6.1
+          ./installer/macos/package-macos.sh arm64 1.7.0
       - name: Verify real macOS binary self-test & Metal hardware profiling
         run: |
           "./dist/ForgeLlama Studio.app/Contents/MacOS/ForgeLlamaStudio" --self-test --data-dir="$RUNNER_TEMP/forge-macos-data"
       - name: Package macOS Intel (x64) .app & .dmg
-        run: ./installer/macos/package-macos.sh amd64 1.6.1
+        run: ./installer/macos/package-macos.sh amd64 1.7.0
       - uses: actions/upload-artifact@v4
         with:
           name: macos-dist
@@ -155,7 +155,7 @@ jobs:
             gh release create "$TAG" release-artifacts/* \
               --repo "$GITHUB_REPOSITORY" \
               --title "ForgeLlama Studio ${TAG}" \
-              --notes "Incremental chat rendering keeps long replies responsive and code blocks available to copy while the model is writing. Compact hardware metrics give chat more room on laptop screens and remember your preference. Studio loads detailed panels on demand. Fixes cover split reasoning tags, incomplete final stream lines, stopped replies, retry history, draft preservation, and unsaved gateway settings." \
+              --notes "Use rented GPUs through an SSH tunnel, with a connection profile, live status, cost estimate, and local or cloud backend selection. Studio puts chat first with fewer controls on screen and a layout that works in narrow windows. Reasoning mode is opt-in. Studio explains when generation reaches the token limit, preserves partial replies, and offers a higher-limit retry." \
               --latest
           fi
 

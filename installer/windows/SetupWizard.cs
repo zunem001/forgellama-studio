@@ -53,7 +53,7 @@ namespace ForgeLlamaSetup {
 
     static class InstallerCore {
         public const string AppName = "ForgeLlama Studio";
-        public const string Version = "1.6.1";
+        public const string Version = "1.7.0";
 #if ARM64_BUILD
         public const string ArchLabel = "Windows ARM64";
 #else

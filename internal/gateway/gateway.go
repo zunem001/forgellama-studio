@@ -66,6 +66,7 @@ type ModelRuntimeInfo struct {
 	LlamaPort int
 	ModelID   string
 	Ready     bool
+	Cloud     bool
 }
 
 type Callbacks struct {
@@ -160,12 +161,12 @@ func NewManager(dataDir string, cb Callbacks) *Manager {
 		upstreamClient: &http.Client{
 			Timeout: 0, // allow long 1M-context prefill + streaming responses
 			Transport: &http.Transport{
-				DialContext:         (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
-				MaxIdleConns:        16,
-				IdleConnTimeout:     90 * time.Second,
-				DisableCompression:  true, // pass SSE chunks cleanly without gzip buffering
-				ForceAttemptHTTP2:   false,
-				MaxConnsPerHost:     32,
+				DialContext:           (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+				MaxIdleConns:          16,
+				IdleConnTimeout:       90 * time.Second,
+				DisableCompression:    true, // pass SSE chunks cleanly without gzip buffering
+				ForceAttemptHTTP2:     false,
+				MaxConnsPerHost:       32,
 				ResponseHeaderTimeout: 0,
 			},
 		},
@@ -792,6 +793,11 @@ func (g *Manager) Handler() http.Handler {
 
 		start := time.Now()
 		info := g.modelInfo()
+		if info.Cloud && !info.Ready {
+			writeOpenAIError(w, http.StatusServiceUnavailable, "server_error", "Cloud GPU is not ready. Check the SSH tunnel in ForgeLlama Studio.")
+			g.recordUsage(key.ID, key.Name, r.Method, p, http.StatusServiceUnavailable, 0, 0, time.Since(start), clientIP)
+			return
+		}
 
 		// Instant synthetic /v1/models response when llama-server is on standby with AutoWake
 		if p == "/v1/models" && r.Method == http.MethodGet && !info.Ready {
@@ -869,7 +875,7 @@ func (g *Manager) proxyToLlama(w http.ResponseWriter, r *http.Request, llamaPort
 		if errors.Is(err, context.Canceled) {
 			return 499, 0, 0
 		}
-		writeOpenAIError(w, http.StatusBadGateway, "server_error", "Local llama-server is unreachable: "+err.Error())
+		writeOpenAIError(w, http.StatusBadGateway, "server_error", "llama-server is unreachable: "+err.Error())
 		return http.StatusBadGateway, 0, 0
 	}
 	defer resp.Body.Close()

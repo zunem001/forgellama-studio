@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/zunem001/forgellama-studio/internal/advisor"
+	"github.com/zunem001/forgellama-studio/internal/cloudgpu"
 	"github.com/zunem001/forgellama-studio/internal/config"
 	"github.com/zunem001/forgellama-studio/internal/engine"
 	"github.com/zunem001/forgellama-studio/internal/gateway"
@@ -32,7 +33,7 @@ import (
 	"github.com/zunem001/forgellama-studio/internal/telemetry"
 )
 
-const AppVersion = "1.6.1"
+const AppVersion = "1.7.0"
 
 //go:embed ui
 var embeddedUI embed.FS
@@ -50,6 +51,7 @@ type App struct {
 	downloads    *hf.DownloadManager
 	engineInst   *engine.Installer
 	gateway      *gateway.Manager
+	cloud        *cloudgpu.Manager
 	wakeMu       sync.Mutex
 	tray         platform.TrayController
 	httpServer   *http.Server
@@ -171,6 +173,8 @@ func main() {
 	remoteHTML, _ := embeddedUI.ReadFile("ui/remote.html")
 	logoPNG, _ := embeddedUI.ReadFile("ui/assets/forgellama.png")
 	logoICO, _ := embeddedUI.ReadFile("ui/assets/forgellama.ico")
+	app.cloud = cloudgpu.New(dataDir)
+	defer app.cloud.Close()
 	app.gateway = gateway.NewManager(dataDir, gateway.Callbacks{
 		ModelInfo:         app.gatewayModelInfo,
 		EnsureServerReady: app.ensureServerReady,
@@ -319,6 +323,7 @@ func (a *App) runSelfTest(cfg config.Config) {
 
 func (a *App) registerRoutes(mux *http.ServeMux) {
 	uiSub, _ := fs.Sub(embeddedUI, "ui")
+	a.registerCloudGPU(mux)
 
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		p := r.URL.Path
@@ -1155,6 +1160,9 @@ func (a *App) restartServer() (map[string]any, int) {
 }
 
 func (a *App) gatewayModelInfo() gateway.ModelRuntimeInfo {
+	if selected, port, model := a.cloud.Backend(); selected {
+		return gateway.ModelRuntimeInfo{LlamaPort: port, ModelID: model, Ready: port > 0, Cloud: true}
+	}
 	cfg := config.Load(a.dataDir)
 	snap := a.telemetry.GetSnapshot()
 	modelID := snap.Model
@@ -1181,6 +1189,9 @@ func (a *App) gatewayModelInfo() gateway.ModelRuntimeInfo {
 func (a *App) ensureServerReady(ctx context.Context) error {
 	a.wakeMu.Lock()
 	defer a.wakeMu.Unlock()
+	if selected, _, _ := a.cloud.Backend(); selected {
+		return fmt.Errorf("Cloud GPU is not ready")
+	}
 
 	snap := a.telemetry.GetSnapshot()
 	if snap.Status == "ready" || snap.Status == "generating" {
@@ -1230,6 +1241,12 @@ func (a *App) openWindow() {
 }
 
 func (a *App) openChat() {
+	if selected, port, _ := a.cloud.Backend(); selected {
+		if port > 0 {
+			_ = platform.OpenURL(fmt.Sprintf("http://127.0.0.1:%d/", port))
+		}
+		return
+	}
 	cfg := config.Load(a.dataDir)
 	_ = platform.OpenURL(fmt.Sprintf("http://127.0.0.1:%d/", cfg.ServerPort))
 }
@@ -1434,6 +1451,7 @@ func (a *App) buildStatusPayload(snap telemetry.Snapshot) map[string]any {
 		"downloads":          a.downloads.Summary(),
 		"engine":             engStatus,
 		"gateway":            gwSummary,
+		"cloudGPU":           a.cloud.Status(),
 		"history":            snap.History,
 	}
 }

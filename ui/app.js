@@ -1,6 +1,5 @@
 (() => {
   const $ = (id) => document.getElementById(id);
-  const RING_CIRC = 2 * Math.PI * 27;
 
   const state = {
     apiBase: "",
@@ -40,11 +39,12 @@
     autoScroll: true,
     snippetLang: "curl",
     chatMessages: [],
+    chatBackend: "",
+    cloudGPU: null,
     benchAbort: null,
     benchRunning: false,
     clientTps: null,
     clientPrefill: null,
-    prevState: "stopped",
     sse: null,
     sseConnected: false,
     offlineStreak: 0,
@@ -410,18 +410,11 @@
     state.status = s;
     $("connDot").classList.toggle("offline", false);
 
-    const effectiveStatus = (state.benchRunning && (s.status === "ready" || s.status === "generating"))
+    const effectiveStatus = (state.benchRunning && state.chatBackend === "local" && (s.status === "ready" || s.status === "generating"))
       ? "generating"
       : (s.status || "stopped");
 
     setAttr(document.body, "data-state", effectiveStatus);
-    setAttr($("statusRing"), "data-state", effectiveStatus);
-
-    if (effectiveStatus === "error" && state.prevState === "stopped" && state.activeView !== "console") {
-      switchView("console");
-    }
-    state.prevState = effectiveStatus;
-
     const backendTag = (s.gpuBackend || "cpu").toUpperCase();
     const engInfo = s.engine || {};
     const docInfo = engInfo.doctor || {};
@@ -461,10 +454,14 @@
       const cloudLive = !!(gwSum && (gwSum.tunnelState === "online" || gwSum.bindLan));
       cloudDot.classList.toggle("hidden", !cloudLive);
     }
+    const remoteEndpoint = s.cloudGPU?.active
+      ? (s.cloudGPU.state === "ready" ? `http://127.0.0.1:${s.cloudGPU.profile.localPort}/v1` : "")
+      : (s.endpoint || `http://127.0.0.1:${s.port || 9931}/v1`);
     const ep = (gwSum && gwSum.tunnelState === "online" && gwSum.publicUrl)
       ? `${gwSum.publicUrl.replace(/\/+$/, "")}/v1`
-      : (s.endpoint || `http://127.0.0.1:${s.port || 9931}/v1`);
-    setText($("endpointText"), ep.replace(/^https?:\/\//, ""));
+      : remoteEndpoint;
+    $("btnCopyEndpoint").disabled = !ep;
+    setText($("endpointText"), ep ? ep.replace(/^https?:\/\//, "") : "Cloud GPU offline");
     setAttr($("endpointText"), "data-full", ep);
 
     // Active download indicators
@@ -480,52 +477,8 @@
       setText($("badgeNavDl"), String(dl.activeCount));
     }
 
-    // Ring arc
-    const arc = $("ringArc");
-    const center = $("ringCenter");
-    arc.style.strokeDasharray = String(RING_CIRC);
-    if (effectiveStatus === "loading") {
-      const pct = Math.max(4, Math.min(100, s.loadProgress || 8));
-      arc.style.strokeDashoffset = String(RING_CIRC * (1 - pct / 100));
-      setHtml(center, `${pct}%`);
-    } else if (effectiveStatus === "ready" || effectiveStatus === "generating") {
-      arc.style.strokeDashoffset = "0";
-      setHtml(center, `<span class="ring-dot"></span>`);
-    } else if (effectiveStatus === "error") {
-      arc.style.strokeDashoffset = "0";
-      setHtml(center, `!`);
-    } else {
-      arc.style.strokeDashoffset = String(RING_CIRC);
-      setHtml(center, `<span class="ring-dot"></span>`);
-    }
-
-    const titles = {
-      stopped: "AI Server Standby",
-      loading: "Loading Model into Memory",
-      ready: "AI Server Online",
-      generating: "Generating Response",
-      error: "Server Launch Failed"
-    };
-    setText($("statusTitle"), titles[effectiveStatus] || "AI Server Standby");
-
-    const modelTitle = s.model || "your model";
-    const gpuShort = shortGpuName(s.gpuName);
-    if (effectiveStatus === "ready") {
-      setText($("statusHumanSub"), `${modelTitle} is loaded on ${gpuShort} — chat below or connect any app at 127.0.0.1:${s.port || 9931}/v1.`);
-      setText($("slotBadge"), "Ready for prompts");
-    } else if (effectiveStatus === "generating") {
-      setText($("statusHumanSub"), `${modelTitle} is actively streaming tokens on ${gpuShort}…`);
-      setText($("slotBadge"), `${Math.max(1, s.activeSlots || 1)} active stream`);
-    } else if (effectiveStatus === "loading") {
-      setText($("statusHumanSub"), s.loadMessage || "Preparing GPU offload and context memory…");
-      setText($("slotBadge"), s.loadStage || "Starting");
-    } else if (effectiveStatus === "error") {
-      setText($("statusHumanSub"), "llama-server stopped unexpectedly — review Server Logs or check Engine & Runtime.");
-      setText($("slotBadge"), "Action needed");
-    } else {
-      setText($("statusHumanSub"), "Choose a model below, then start the server.");
-      setText($("slotBadge"), "Standby");
-    }
+    const titles = { stopped: "Local offline", loading: "Loading model", ready: "Local ready", generating: "Local generating", error: "Local error" };
+    setText($("statusTitle"), titles[effectiveStatus] || titles.stopped);
 
     const metaBits = [];
     if (s.pid) metaBits.push(`PID ${s.pid}`);
@@ -561,17 +514,18 @@
       if (activePresetObj.vision) pills.push(`<span class="spec-pill cap">Multimodal</span>`);
     }
     setHtml($("specPills"), pills.join(""));
+    $("modelDetails").classList.toggle("hidden", !pills.length && !metaBits.length);
 
     const running = effectiveStatus === "ready" || effectiveStatus === "generating" || effectiveStatus === "loading";
     const btnPower = $("btnPower");
     btnPower.toggleAttribute("disabled", state.busyPower);
     if (!running) {
       btnPower.classList.toggle("stop", false);
-      setText($("btnPowerLabel"), "Start AI Server");
+      setText($("btnPowerLabel"), "Start");
       setHtml($("btnPowerIcon"), `<polygon points="6 3 20 12 6 21 6 3" fill="currentColor" stroke="none"/>`);
     } else {
       btnPower.classList.toggle("stop", true);
-      setText($("btnPowerLabel"), effectiveStatus === "loading" ? "Cancel Load" : "Stop Server");
+      setText($("btnPowerLabel"), effectiveStatus === "loading" ? "Cancel" : "Stop");
       setHtml($("btnPowerIcon"), `<rect x="5" y="5" width="14" height="14" rx="2" fill="currentColor" stroke="none"/>`);
     }
 
@@ -580,16 +534,8 @@
     btnRestart.toggleAttribute("disabled", state.busyPower);
     btnRestart.classList.toggle("highlight", !!s.pendingRestart);
     setText($("btnRestartLabel"), s.pendingRestart ? "Restart & Apply" : "Restart");
-    $("btnChat").toggleAttribute("disabled", !(effectiveStatus === "ready" || effectiveStatus === "generating"));
-
-    // Chat welcome offline CTA
-    const cwOff = $("cwOfflineCta");
-    if (cwOff) cwOff.classList.toggle("hidden", effectiveStatus === "ready" || effectiveStatus === "generating" || effectiveStatus === "loading");
-    if ($("cwTitle")) {
-      setText($("cwTitle"), (effectiveStatus === "ready" || effectiveStatus === "generating")
-        ? `Chatting privately with ${s.model || "your local AI"}`
-        : "Welcome to ForgeLlama Studio");
-    }
+    if (s.cloudGPU) renderCloudGPU(s.cloudGPU);
+    else renderChatWorkspace();
 
     // Staged loading bar
     const loadStrip = $("loadStrip");
@@ -709,8 +655,8 @@
       strip.classList.remove("hidden");
       setAttr(strip, "data-kind", "warn");
       setText($("alertIcon"), "!");
-      setText($("alertText"), "ForgeLlama Studio background service is not reachable. Click Reconnect to auto-discover or wake it.");
-      setHtml(actions, `<button class="mini-btn accent" id="alWakeBackend">Reconnect / Wake</button>`);
+      setText($("alertText"), "Studio is offline.");
+      setHtml(actions, `<button class="mini-btn accent" id="alWakeBackend">Reconnect</button>`);
       $("alWakeBackend").onclick = async () => {
         const ok = (await discoverLiveBackend()) || (await wakeBackendService());
         if (ok) { toast("Reconnected to ForgeLlama Studio"); await pollStatus(); }
@@ -726,8 +672,8 @@
       const isOOM = s.lastErrorKind === "oom" || /out of gpu memory|out of memory|cudamalloc/i.test(s.lastError);
       const isArch = s.lastErrorKind === "arch" || /unknown model architecture|architecture not supported/i.test(s.lastError);
       const extraBtn = isOOM
-        ? `<button class="mini-btn accent" id="alAutoFixOom">⚡ Auto-Fix Memory &amp; Launch</button>`
-        : (isArch ? `<button class="mini-btn accent" id="alOpenEngine">↑ Update Engine</button>` : "");
+        ? `<button class="mini-btn accent" id="alAutoFixOom">Fix memory and launch</button>`
+        : (isArch ? `<button class="mini-btn accent" id="alOpenEngine">Update runtime</button>` : "");
       setHtml(actions, `${extraBtn}<button class="mini-btn" id="alViewLog">View Logs</button><button class="mini-btn" id="alDismissErr">Dismiss</button>`);
       if ($("alAutoFixOom")) $("alAutoFixOom").onclick = autoFixMemoryAndLaunch;
       if ($("alOpenEngine")) $("alOpenEngine").onclick = () => switchView("engine");
@@ -747,7 +693,7 @@
       strip.classList.remove("hidden");
       setAttr(strip, "data-kind", "info");
       setText($("alertIcon"), "↻");
-      setText($("alertText"), "Model or tuning settings changed while server is running. Restart to apply your updates.");
+      setText($("alertText"), "Restart to apply the new settings.");
       setHtml(actions, `<button class="mini-btn accent" id="alRestartNow">Restart &amp; Apply</button>`);
       $("alRestartNow").onclick = restartServer;
       return;
@@ -774,7 +720,7 @@
     const progWrap = $("engProgWrap");
     if (eng.installing) {
       setText($("engTitle"), `Installing llama.cpp runtime (${eng.variant || "auto"})…`);
-      setText($("engSub"), eng.stage || "Downloading official release…");
+      setText($("engSub"), eng.stage || "Downloading…");
       progWrap.classList.remove("hidden");
       setText($("engProgText"), `${Math.round(eng.progressPct || 0)}%`);
       $("engBarFill").style.width = `${Math.max(4, Math.min(100, eng.progressPct || 0))}%`;
@@ -790,21 +736,21 @@
       setText(btn, "Retry Install");
       btn.onclick = () => installEngine({});
     } else if (missingCudart) {
-      setText($("engTitle"), "Missing NVIDIA CUDA Runtime (cudart + cuBLAS DLLs)");
-      setText($("engSub"), `Detected ggml-cuda without companion cudart libraries. Click to repair (${eng.variant || "win-cuda-12.4-x64"}).`);
+      setText($("engTitle"), "CUDA libraries missing");
+      setText($("engSub"), `Matching libraries required for (${eng.variant || "win-cuda-12.4-x64"}).`);
       progWrap.classList.add("hidden");
       if (btnCancel) btnCancel.classList.add("hidden");
       btn.toggleAttribute("disabled", false);
       setText(btn, "Repair CUDA Runtime");
       btn.onclick = () => installEngine({ cudartOnly: true });
     } else {
-      setText($("engTitle"), "Local llama.cpp engine not installed yet");
+      setText($("engTitle"), "Runtime missing");
       const cudaNote = (eng.variant || "").includes("cuda") ? " (bundles llama.cpp + NVIDIA cudart runtime)" : "";
       setText($("engSub"), `Auto-detected compatible stack: ${eng.variant || "native"}${cudaNote}.`);
       progWrap.classList.add("hidden");
       if (btnCancel) btnCancel.classList.add("hidden");
       btn.toggleAttribute("disabled", false);
-      setText(btn, "Install Compatible Stack");
+      setText(btn, "Install runtime");
       btn.onclick = () => installEngine({});
     }
   }
@@ -844,22 +790,22 @@
       $("engGpuHeadline").textContent = `${shortGpuName(gpuName)} · Missing CUDA Runtime DLLs`;
       pill.textContent = "⚠ CUDA Runtime Missing";
       pill.className = "pill fit-large";
-      $("engCompatSub").textContent = "Detected ggml-cuda without companion cudart / cuBLAS libraries. Click Repair Missing CUDA Runtime below.";
+      $("engCompatSub").textContent = "Install the matching CUDA libraries.";
     } else if (doc.healthy && !eng.updateAvailable) {
       $("engGpuHeadline").textContent = `✓ Active & Up to Date — ${shortGpuName(gpuName)} (${activeVariant})`;
       pill.textContent = "✓ Installed & Up to Date";
       pill.className = "pill fit-gpu";
-      $("engCompatSub").textContent = `Build ${doc.installedBuild || eng.latestTag || "latest"} is installed and verified on your system${eng.cudaMaxVer ? ` (Driver ${eng.gpuDriver || ""} supports CUDA ≤ ${eng.cudaMaxVer})` : ""}. You don't need to download anything else here.`;
+      $("engCompatSub").textContent = "";
     } else if (doc.healthy && eng.updateAvailable) {
       $("engGpuHeadline").textContent = `${shortGpuName(gpuName)} · Active Pack: ${activeVariant}`;
       pill.textContent = `↑ Update ${eng.latestTag} Available`;
       pill.className = "pill partial";
-      $("engCompatSub").textContent = `Currently running ${doc.installedBuild || "older build"}. Click Update below to upgrade cleanly to ${eng.latestTag}.`;
+      $("engCompatSub").textContent = "";
     } else {
       $("engGpuHeadline").textContent = `${shortGpuName(gpuName)} · Compatible Stack: ${eng.variant || "native"}`;
-      pill.textContent = "Setup Required";
+      pill.textContent = "Setup needed";
       pill.className = "pill partial";
-      $("engCompatSub").textContent = `${cudaTxt}ForgeLlama automatically pairs llama.cpp with matching GPU/CUDA runtime libraries and checks compatibility before install.`;
+      $("engCompatSub").textContent = cudaTxt.trim();
     }
 
     const hwChips = [];
@@ -1114,7 +1060,7 @@
     if (hw.gpuName) chips.push(`<span class="adv-spec-chip">${escHtml(shortGpuName(hw.gpuName))} · ${hw.vramTotalGB} GB</span>`);
     chips.push(`<span class="adv-spec-chip">RAM ${hw.ramTotalGB} GB</span>`);
     chips.push(`<span class="adv-spec-chip">${hw.cpuCores}T ${escHtml(hw.cpuName || "CPU")}</span>`);
-    chips.push(`<span class="adv-spec-chip">100% GPU Fit ≤ ${hw.fastGpuBudgetGB} GB</span>`);
+    chips.push(`<span class="adv-spec-chip">Full GPU ≤ ${hw.fastGpuBudgetGB} GB</span>`);
     $("advSpecs").innerHTML = chips.join("");
 
     const recs = toArr(rep.recommendations).filter((item) => {
@@ -1227,6 +1173,7 @@
       state.backendOffline = true;
       $("connDot").classList.add("offline");
       renderAlertStrip(state.status || {}, (state.status && state.status.status) || "stopped");
+      renderChatWorkspace();
     }
   }
 
@@ -1322,6 +1269,7 @@
       if (state.activeView === "local") renderLocalModels();
       if ($("cfgFlags") && $("cfgFlags").value) syncControlsFromFlags($("cfgFlags").value);
       if (state.status) updateReadinessCard(state.status, state.status.status || "stopped");
+      renderChatWorkspace();
     } catch {}
   }
 
@@ -1710,7 +1658,7 @@
       await pollLog();
       await loadLocalModels();
     } catch {
-      toast("ForgeLlama background service is offline — click Reconnect / Wake");
+      toast("ForgeLlama background service is offline — click Reconnect");
     } finally {
       state.busyPower = false;
       $("btnPower").disabled = false;
@@ -2015,7 +1963,7 @@
       f = upsertFlag(f, /(^|\s)(?:-c|--ctx-size)\s+\d+/, "-c 16384");
       f = upsertFlag(f, /(^|\s)(?:-ctk|--cache-type-k)\s+\S+/, "-ctk q8_0");
       f = upsertFlag(f, /(^|\s)(?:-ctv|--cache-type-v)\s+\S+/, "-ctv q8_0");
-      toast("Applied ⚡ Max GPU Speed profile — click Save Changes or Save & Restart");
+      toast("Applied ⚡ Max speed profile — click Save Changes or Save & Restart");
     } else if (profile === "balanced") {
       f = upsertFlag(f, /(^|\s)(?:-ngl|--n-gpu-layers|--gpu-layers)\s+\S+/, "");
       f = upsertFlag(f, /(^|\s)(?:-fit|--fit)\s+\S+/, "--fit on");
@@ -2023,7 +1971,7 @@
       f = upsertFlag(f, /(^|\s)(?:-c|--ctx-size)\s+\d+/, "-c 32768");
       f = upsertFlag(f, /(^|\s)(?:-ctk|--cache-type-k)\s+\S+/, "-ctk q8_0");
       f = upsertFlag(f, /(^|\s)(?:-ctv|--cache-type-v)\s+\S+/, "-ctv q8_0");
-      toast("Applied ⚖ Balanced 32K Auto-Fit profile — click Save Changes");
+      toast("Applied ⚖ Balanced Auto-Fit profile — click Save Changes");
     } else if (profile === "context") {
       if (!hasNcmoe) {
         f = upsertFlag(f, /(^|\s)(?:-ngl|--n-gpu-layers|--gpu-layers)\s+\S+/, "");
@@ -2059,7 +2007,7 @@
       f = upsertFlag(f, /(^|\s)(?:-c|--ctx-size)\s+\d+/, "-c 8192");
       f = upsertFlag(f, /(^|\s)(?:-ctk|--cache-type-k)\s+\S+/, "-ctk q4_0");
       f = upsertFlag(f, /(^|\s)(?:-ctv|--cache-type-v)\s+\S+/, "-ctv q4_0");
-      toast("Applied 🛡 Low-VRAM Safe Mode (8K Auto-Fit + Q4 cache)");
+      toast("Applied 🛡 Low VRAM (8K Auto-Fit + Q4 cache)");
     }
     $("cfgFlags").value = f;
     syncControlsFromFlags(f);
@@ -2146,6 +2094,7 @@
       updatePathBadges(j.llamaServerExists, j.modelDirExists);
       renderPresetDropdown();
       renderPresetCards();
+      renderChatWorkspace();
     } catch {}
   }
 
@@ -2160,7 +2109,9 @@
 
   function renderPresetDropdown() {
     const sel = $("quickPreset");
-    sel.innerHTML = "";
+    sel.replaceChildren();
+    sel.disabled = !state.presets.some((p) => p.available !== false);
+    if (!state.presets.length) sel.add(new Option("No model", ""));
     state.presets.forEach((p) => {
       const opt = document.createElement("option");
       opt.value = p.id;
@@ -2355,14 +2306,214 @@
     ta.style.height = Math.min(124, Math.max(36, ta.scrollHeight)) + "px";
   }
 
+  const cloudForm = $("cloudForm");
+  let cloudProfileLoaded = false;
+  let cloudFormEdited = false;
+  let cloudBusy = false;
+
+  function renderCloudGPU(cloud) {
+    if (!cloud) return;
+    state.cloudGPU = cloud;
+    const active = cloud.active;
+    const ready = cloud.state === "ready";
+    $("cloudNavDot").classList.toggle("hidden", cloud.state === "off");
+    $("cloudNavDot").classList.toggle("ok", ready);
+    $("cloudNavDot").classList.toggle("warn", cloud.state === "connecting");
+    setAttr($("cloudNavDot"), "data-kind", cloud.state);
+    renderChatWorkspace();
+    $("cloudBilling").classList.toggle("hidden", !cloud.reminder);
+    if (state.activeView !== "cloud-gpu") return;
+    if (!cloudFormEdited && !cloudProfileLoaded && cloud.profile) {
+      for (const [name, value] of Object.entries(cloud.profile)) {
+        if (cloudForm.elements[name]) cloudForm.elements[name].value = value;
+      }
+      cloudProfileLoaded = true;
+    }
+    const connected = cloud.state !== "off";
+    const status = $("cloudState");
+    setAttr(status, "data-kind", cloud.state);
+    setText(status, cloud.state[0].toUpperCase() + cloud.state.slice(1));
+    setText($("cloudModel"), cloud.model || "");
+    setText($("cloudContext"), cloud.context ? fmtInt(cloud.context) + " context" : "");
+    const cost = Number(cloud.cost || 0);
+    setText($("cloudSpend"), connected ? fmtUptime(cloud.seconds) + " · $" + cost.toFixed(cost > 0 && cost < .01 ? 4 : 2) + " estimated" : "");
+    $("cloudError").classList.toggle("hidden", !cloud.error);
+    const retry = cloud.retryAt ? " Retrying in " + Math.max(0, cloud.retryAt - Math.floor(Date.now() / 1000)) + "s." : "";
+    setText($("cloudError"), (cloud.error || "") + retry);
+    $("cloudProfileFields").disabled = connected || cloudBusy;
+    $("btnCloudConnect").classList.toggle("hidden", connected);
+    $("btnCloudConnect").disabled = cloudBusy;
+    $("btnCloudKey").disabled = connected || cloudBusy;
+    $("btnCloudDisconnect").classList.toggle("hidden", !connected);
+    $("btnCloudDisconnect").disabled = cloudBusy || cloud.state === "disconnecting";
+    setText($("btnCloudSelect"), active ? "Use local model" : "Use Cloud GPU");
+    $("btnCloudSelect").classList.toggle("hidden", !active && !ready);
+    $("btnCloudSelect").disabled = cloudBusy;
+  }
+
+  async function cloudRequest(action, data) {
+    const response = await apiFetch("/api/cloud-gpu/" + action, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(data || {})
+    }, false);
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || "Cloud GPU request failed.");
+    return result;
+  }
+
+  async function cloudAction(action, data) {
+    if (cloudBusy) return;
+    cloudBusy = true;
+    renderCloudGPU(state.cloudGPU);
+    try {
+      const updated = await cloudRequest(action, data);
+      if (state.status) applyStatus({ ...state.status, cloudGPU: updated });
+      else renderCloudGPU(updated);
+      pollStatus();
+    } catch (err) {
+      toast(err.message);
+    } finally {
+      cloudBusy = false;
+      renderCloudGPU(state.cloudGPU);
+    }
+  }
+
+  cloudForm.addEventListener("input", () => { cloudFormEdited = true; });
+  cloudForm.onsubmit = (e) => {
+    e.preventDefault();
+    const profile = Object.fromEntries(new FormData(cloudForm));
+    for (const id of ["sshPort", "remotePort", "localPort", "hourlyRate", "reminderHours"]) profile[id] = Number(profile[id]);
+    for (const id of ["name", "host", "user", "keyPath", "alias"]) profile[id] = profile[id].trim();
+    cloudAction("connect", profile);
+  };
+  $("btnCloudDisconnect").onclick = () => cloudAction("disconnect");
+  $("btnCloudSelect").onclick = () => cloudAction("select", {cloud: !state.cloudGPU?.active});
+  $("chatBackendPicker").onchange = (event) => {
+    const cloud = event.target.value === "cloud";
+    if (cloud && state.cloudGPU?.state !== "ready") {
+      renderChatWorkspace();
+      switchView("cloud-gpu");
+      return;
+    }
+    cloudAction("select", {cloud}).finally(renderChatWorkspace);
+  };
+  cloudForm.addEventListener("invalid", (event) => {
+    const details = event.target.closest("details");
+    if (details) details.open = true;
+  }, true);
+  $("cloudPaste").addEventListener("keydown", (event) => {
+    if (event.key === "Enter" && !event.isComposing && event.target.value.trim()) {
+      event.preventDefault();
+      $("btnCloudPaste").click();
+    }
+  });
+  $("btnCloudPaste").onclick = async () => {
+    try {
+      const dest = await cloudRequest("parse", {command: $("cloudPaste").value});
+      for (const id of ["host", "user", "sshPort"]) cloudForm.elements[id].value = dest[id];
+      cloudFormEdited = true;
+      $("cloudPaste").value = "";
+    } catch (err) { toast(err.message); }
+  };
+  $("btnCloudKey").onclick = async () => {
+    const btn = $("btnCloudKey");
+    btn.disabled = true;
+    try {
+      const key = await cloudRequest("key");
+      $("cloudPublicKey").value = key.publicKey;
+      $("cloudKeyPanel").classList.remove("hidden");
+      cloudForm.elements.keyPath.value = key.path;
+      cloudFormEdited = true;
+    } catch (err) { toast(err.message); }
+    finally { btn.disabled = false; }
+  };
+  $("btnCloudCopyKey").onclick = () => copyText($("cloudPublicKey").value, "Public key copied");
+
+  function chatBackend() {
+    const c = state.cloudGPU;
+    if (!c?.active) return "local";
+    const p = c.profile;
+    return [p.host, p.sshPort, p.user, p.remotePort].join("|");
+  }
+
+  function renderChatWorkspace() {
+    const s = state.status || {};
+    const cloud = state.cloudGPU?.active ? state.cloudGPU : null;
+    const ready = !state.backendOffline && (cloud ? cloud.state === "ready" : ["ready", "generating"].includes(s.status));
+    const picker = $("chatBackendPicker");
+    if (picker.value !== (cloud ? "cloud" : "local")) picker.value = cloud ? "cloud" : "local";
+    picker.classList.toggle("remote", !!cloud);
+    $("btnChat").classList.toggle("hidden", !ready);
+    $("chatStarters").classList.toggle("hidden", !ready);
+    const hasChat = $("chatMessages").childElementCount > 0;
+    const differentBackend = hasChat && state.chatBackend !== chatBackend();
+    $("btnBenchClear").classList.toggle("hidden", !hasChat);
+    $("btnBenchClear").toggleAttribute("disabled", !hasChat);
+    $("btnBenchSend").toggleAttribute("disabled", !state.benchRunning &&
+      (!ready || differentBackend || !$("benchPrompt").value.trim()));
+    setAttr($("benchPrompt"), "placeholder", differentBackend ? "Start a new chat for this backend…" : "Write a message…");
+    if (hasChat) return;
+
+    const action = $("btnWelcomeLaunch");
+    let title = "Start a conversation";
+    let subtitle = "";
+    let label = "";
+    let go = "";
+    if (state.backendOffline) {
+      title = "Studio is offline";
+    } else if (ready) {
+      subtitle = (cloud ? cloud.model : s.model) || "";
+    } else if (cloud) {
+      title = cloud.state === "connecting" ? "Connecting to Cloud GPU…" : "Cloud GPU is offline";
+      label = "Cloud GPU";
+      go = "cloud-gpu";
+    } else if (!s.status) {
+      title = "Connecting to Studio…";
+    } else if (s.status === "loading") {
+      title = "Loading your model…";
+    } else if (!s.serverExists || s.engine?.doctor?.missingCudart) {
+      title = "Set up the local runtime";
+      label = "Open Runtime";
+      go = "engine";
+    } else if (s.status === "error") {
+      title = "The local server stopped";
+      label = "View logs";
+      go = "console";
+    } else if (state.libraryLoaded && !state.presets.some((p) => p.available !== false) &&
+      !state.localModels.some((item) => item.kind === "model")) {
+      title = "Add a model";
+      label = "Discover models";
+      go = "hub";
+    } else {
+      title = "Start your local model";
+      label = "Start server";
+    }
+    setText($("cwTitle"), title);
+    setText($("cwSub"), subtitle);
+    setText(action, label);
+    setAttr(action, "data-goto", go);
+    action.classList.toggle("hidden", !label);
+  }
+
+  function canSendChat() {
+    const cloud = state.cloudGPU;
+    if (state.chatBackend && state.chatBackend !== chatBackend()) {
+      toast("Start a new chat to use this backend.");
+      return false;
+    }
+    if (cloud?.active ? cloud.state !== "ready" : !["ready", "generating"].includes(state.status?.status)) {
+      toast(cloud?.active ? "Connect Cloud GPU first to chat." : "Start the local server to chat.");
+      return false;
+    }
+    return true;
+  }
+
   async function runBenchPrompt(promptText, opts) {
     const options = opts || {};
     const s = state.status || {};
-    if (s.status !== "ready" && s.status !== "generating") {
-      toast("Start your AI Server first to chat");
-      return;
-    }
-    if (state.benchRunning) return;
+    if (state.benchRunning || !canSendChat()) return;
+    const cloud = state.cloudGPU?.active ? state.cloudGPU : null;
     const prompt = (promptText || "").trim();
     if (!prompt) return;
     if (!options.reuseLastUser) {
@@ -2371,8 +2522,10 @@
     }
 
     const port = s.port || 9931;
-    const model = s.model || "local";
-    const maxTokens = parseInt($("benchMaxTok").value, 10) || 512;
+    const model = cloud?.model || s.model || "local";
+    state.chatBackend = chatBackend();
+    const maxTokens = options.maxTokens ?? Number($("benchMaxTok").value);
+    const thinking = options.thinking ?? $("benchThinking").checked;
     const sysText = ($("chatSystemPrompt") && $("chatSystemPrompt").value.trim()) || "";
 
     $("chatWelcome").classList.add("hidden");
@@ -2380,13 +2533,15 @@
     msgWrap.classList.remove("hidden");
 
     const previousRetry = msgWrap.querySelector(".btn-regen-msg:not([hidden])");
-    if (previousRetry) previousRetry.hidden = true;
+    if (previousRetry) {
+      previousRetry.hidden = true;
+      previousRetry.closest(".msg-row").querySelector(".reply-notice button").classList.add("hidden");
+    }
     if (!options.reuseLastUser) {
       const userRow = document.createElement("div");
       userRow.className = "msg-row user";
       userRow.innerHTML = `<div class="msg-bubble"><div class="msg-body">${escHtml(prompt)}</div></div>`;
       msgWrap.appendChild(userRow);
-      state.chatMessages.push({ role: "user", content: prompt });
     }
 
     const asstRow = document.createElement("div");
@@ -2401,10 +2556,14 @@
           </div>
         </div>
         <details class="think-box hidden">
-          <summary>Thinking Process</summary>
+          <summary>Reasoning</summary>
           <div class="think-content"></div>
         </details>
-        <div class="msg-body">Thinking…</div>
+        <div class="msg-body">Waiting for reply…</div>
+        <div class="reply-notice hidden">
+          <span role="status"></span>
+          <button type="button" class="mini-btn hidden"></button>
+        </div>
         <div class="msg-meta-bar">
           <span class="mm-left">Streaming…</span>
           <span class="mm-right"></span>
@@ -2412,9 +2571,14 @@
       </div>
     `;
     msgWrap.appendChild(asstRow);
+    $("btnBenchClear").classList.remove("hidden");
+    $("btnBenchClear").disabled = false;
     const thinkBox = asstRow.querySelector(".think-box");
     const thinkEl = asstRow.querySelector(".think-content");
     const bodyEl = asstRow.querySelector(".msg-body");
+    const notice = asstRow.querySelector(".reply-notice");
+    const noticeText = notice.querySelector("span");
+    const retryLonger = notice.querySelector("button");
     const metaLeft = asstRow.querySelector(".mm-left");
     const metaRight = asstRow.querySelector(".mm-right");
     const copyMsgBtn = asstRow.querySelector(".btn-copy-msg");
@@ -2433,12 +2597,13 @@
 
     const reqMessages = [];
     if (sysText) reqMessages.push({ role: "system", content: sysText });
-    reqMessages.push(...state.chatMessages);
+    reqMessages.push(...state.chatMessages, { role: "user", content: prompt });
 
     const controller = new AbortController();
     state.benchAbort = controller;
     state.benchRunning = true;
     $("dotBenchLive").classList.remove("hidden");
+    $("btnBenchSend").disabled = false;
     $("btnBenchSend").textContent = "Stop";
     $("btnBenchSend").classList.add("stop");
 
@@ -2480,6 +2645,7 @@
     let chunkCount = 0;
     let serverTimings = null;
     let completionTokens = 0;
+    let finishReason = "";
     let rafId = 0;
     function drawText() {
       if (thinkBuf.length > renderedReasoning) {
@@ -2512,21 +2678,36 @@
       if (!rafId) rafId = requestAnimationFrame(flushFrame);
     };
 
+    function retryReply(overrides) {
+      if (state.benchRunning || !canSendChat()) return;
+      state.chatMessages.length = historyLength;
+      asstRow.remove();
+      runBenchPrompt(prompt, { reuseLastUser: true, ...overrides });
+    }
+
     try {
-      const resp = await fetch(`http://127.0.0.1:${port}/v1/chat/completions`, {
+      const chatURL = cloud ? (state.apiBase || "") + "/api/cloud-gpu/chat" : `http://127.0.0.1:${port}/v1/chat/completions`;
+      const headers = { "Content-Type": "application/json" };
+      if (cloud) headers["X-Forge-Cloud-Session"] = cloud.session;
+      const resp = await fetch(chatURL, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers,
         signal: controller.signal,
         body: JSON.stringify({
           model,
           messages: reqMessages,
           max_tokens: maxTokens,
+          chat_template_kwargs: { enable_thinking: thinking },
           stream: true,
           stream_options: { include_usage: true },
           timings_per_token: true
         })
       });
-      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      if (!resp.ok) {
+        const detail = await resp.json().catch(() => null);
+        const message = detail?.error?.message || detail?.error;
+        throw new Error(typeof message === "string" ? message : `HTTP ${resp.status}`);
+      }
 
       const reader = resp.body.getReader();
       const decoder = new TextDecoder("utf-8");
@@ -2552,7 +2733,9 @@
           if (obj.error) throw new Error(obj.error.message || "The model returned an error.");
           if (obj.timings) serverTimings = obj.timings;
           if (obj.usage && obj.usage.completion_tokens) completionTokens = obj.usage.completion_tokens;
-          const delta = obj.choices && obj.choices[0] && obj.choices[0].delta;
+          const choice = obj.choices?.[0];
+          if (choice?.finish_reason) finishReason = choice.finish_reason;
+          const delta = choice?.delta;
           if (!delta) continue;
 
           const now = performance.now();
@@ -2575,8 +2758,25 @@
       if (!asstRow.isConnected) return;
       readContent("", true);
       drawText();
-      if (!answerBuf && thinkBuf) bodyEl.textContent = "(Response completed inside Thinking Process above)";
-      if (!answerBuf && !thinkBuf) bodyEl.textContent = "The model returned an empty response.";
+      const hasAnswer = !!answerBuf.trim();
+      const reportedTokens = completionTokens || serverTimings?.predicted_n || 0;
+      const limited = finishReason === "length" || (!finishReason && reportedTokens >= maxTokens);
+      if (limited || !hasAnswer) {
+        bodyEl.classList.toggle("hidden", !hasAnswer);
+        notice.classList.remove("hidden");
+        noticeText.textContent = limited
+          ? (hasAnswer ? "Reply limit reached." : "Reply limit reached before the answer.")
+          : (thinkBuf.trim() ? "The model returned reasoning without an answer." : "The model returned an empty reply.");
+        if (limited) {
+          const higher = Array.from($("benchMaxTok").options, option => Number(option.value))
+            .find(limit => limit >= maxTokens * 2);
+          if (higher) {
+            retryLonger.textContent = ["Retry with", fmtInt(higher), "tokens"].join(" ");
+            retryLonger.classList.remove("hidden");
+            retryLonger.onclick = () => retryReply({ maxTokens: higher, thinking });
+          }
+        }
+      }
 
       const totalElapsed = (performance.now() - tStart) / 1000;
       const finalTok = (serverTimings && serverTimings.predicted_n) || completionTokens || chunkCount;
@@ -2586,12 +2786,12 @@
 
       if (finalDecode > 0) {
         setText($("bDecode"), `${finalDecode.toFixed(1)} tok/s`);
-        state.clientTps = finalDecode;
+        if (!cloud) state.clientTps = finalDecode;
         metaLeft.innerHTML = `<strong>${finalDecode.toFixed(1)} tok/s</strong> (≈ ${Math.max(1, Math.round(finalDecode * 0.75))} words/s)${tFirst ? ` · TTFT ${Math.round(tFirst - tStart)} ms` : ""}`;
       }
-      if (finalPrefill > 0) { setText($("bPrefill"), `${finalPrefill.toFixed(0)} tok/s`); state.clientPrefill = finalPrefill; }
+      if (finalPrefill > 0) { setText($("bPrefill"), `${finalPrefill.toFixed(0)} tok/s`); if (!cloud) state.clientPrefill = finalPrefill; }
       setText(metaRight, `${finalTok} tokens · ${totalElapsed.toFixed(1)}s`);
-      if (finalDecode > 0 || finalPrefill > 0) {
+      if (!cloud && (finalDecode > 0 || finalPrefill > 0)) {
         apiFetch("/api/client-metrics", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -2614,20 +2814,15 @@
       if (rafId) cancelAnimationFrame(rafId);
       renderer.finish();
       if (asstRow.isConnected) {
-        if (answerBuf) state.chatMessages.push({ role: "assistant", content: answerBuf });
-        copyMsgBtn.disabled = !(answerBuf || thinkBuf);
-        copyMsgBtn.onclick = () => copyText(answerBuf || thinkBuf, "Response copied");
+        if (answerBuf.trim()) {
+          state.chatMessages.push({ role: "user", content: prompt }, { role: "assistant", content: answerBuf });
+        }
+        const copyAnswer = !!answerBuf.trim();
+        copyMsgBtn.disabled = !copyAnswer && !thinkBuf.trim();
+        copyMsgBtn.textContent = !copyAnswer && thinkBuf.trim() ? "Copy reasoning" : "Copy";
+        copyMsgBtn.onclick = () => copyText(copyAnswer ? answerBuf : thinkBuf, copyAnswer ? "Reply copied" : "Reasoning copied");
         regenMsgBtn.disabled = false;
-        regenMsgBtn.onclick = () => {
-          if (state.benchRunning) return;
-          if (!["ready", "generating"].includes(state.status?.status)) {
-            toast("Start your AI Server first to retry");
-            return;
-          }
-          state.chatMessages.length = historyLength;
-          asstRow.remove();
-          runBenchPrompt(prompt, { reuseLastUser: true });
-        };
+        regenMsgBtn.onclick = () => retryReply();
         if (state.chatPinnedToBottom) streamBox.scrollTop = streamBox.scrollHeight;
       }
       $("btnChatJump").classList.add("hidden");
@@ -2636,11 +2831,12 @@
       $("dotBenchLive").classList.add("hidden");
       $("btnBenchSend").textContent = "Send";
       $("btnBenchSend").classList.remove("stop");
+      renderChatWorkspace();
       pollStatus();
     }
   }
 
-  /* ---------- Personal AI Cloud & Authenticated API Gateway ---------- */
+  /* ---------- API & Authenticated API Gateway ---------- */
   async function loadGatewayStatus() {
     const previous = state.gateway;
     try {
@@ -2778,7 +2974,7 @@ curl ${origin}/v1/messages \\
     const gw = state.gateway;
     const s = state.status || {};
     const base = (gw && gw.activeBaseUrl) || `http://127.0.0.1:${(gw && gw.port) || 9940}/v1`;
-    const model = s.model || "qwen4";
+    const model = s.cloudGPU?.active ? s.cloudGPU.model || s.cloudGPU.profile.alias || "cloud-model" : s.model || "qwen4";
     const selKey = getSelectedGatewayKey();
     const realKey = (selKey && selKey.secret) || "sk-forge-create-a-key";
     const maskedKey = (selKey && selKey.prefix) || realKey;
@@ -2803,30 +2999,30 @@ curl ${origin}/v1/messages \\
     const pill = $("gwHeroPill");
     if (hero) hero.classList.toggle("live", isOnline || !!gw.bindLan);
     if (isOnline) {
-      setText($("gwHeroTitle"), "Worldwide Personal AI Cloud is Live");
+      setText($("gwHeroTitle"), "HTTPS tunnel active");
       pill.textContent = "● Worldwide HTTPS Live";
       pill.className = "pill live";
-      setText($("gwHeroSub"), "Encrypted HTTPS tunnel active — reach your PC's GPU from any phone, laptop, or app worldwide with your API key.");
+      setText($("gwHeroSub"), "Connect with an API key.");
     } else if (gw.bindLan) {
-      setText($("gwHeroTitle"), "Home Wi-Fi / LAN & Mesh Gateway Live");
+      setText($("gwHeroTitle"), "LAN access active");
       pill.textContent = toArr(gw.tailscaleUrls).length > 0 ? "● LAN + Tailscale Live" : "● Wi-Fi / LAN Live";
       pill.className = "pill fit-gpu";
-      setText($("gwHeroSub"), "Authenticated API & Pocket Cloud Chat are open to your local Wi-Fi / Tailscale devices. Click Go Live Anywhere for worldwide 5G access.");
+      setText($("gwHeroSub"), "Available on your network.");
     } else {
-      setText($("gwHeroTitle"), "Personal API Gateway Ready");
+      setText($("gwHeroTitle"), "Local API");
       pill.textContent = gw.listening ? "● Local Ready" : "Offline";
       pill.className = "pill " + (gw.listening ? "fit-hybrid" : "partial");
-      setText($("gwHeroSub"), "Studio admin stays locked to this PC. Click Go Live Anywhere for a free instant HTTPS URL — zero router setup required.");
+      setText($("gwHeroSub"), "Available on this computer.");
     }
 
     const btnTun = $("btnToggleTunnel");
     if (btnTun) {
       if (isOnline || isBusy) {
         btnTun.className = "btn btn-primary stop";
-        btnTun.textContent = isBusy ? "■ Cancel Tunnel" : "■ Stop Public Tunnel";
+        btnTun.textContent = isBusy ? "Cancel tunnel" : "Stop tunnel";
       } else {
         btnTun.className = "btn btn-primary";
-        btnTun.textContent = "🌍 Go Live Anywhere (HTTPS)";
+        btnTun.textContent = "Start HTTPS tunnel";
       }
     }
 
@@ -3173,7 +3369,9 @@ curl ${origin}/v1/messages \\
     document.querySelectorAll(".nav-item").forEach((b) => {
       const on = b.dataset.view === view;
       b.classList.toggle("active", on);
-      b.setAttribute("aria-selected", on ? "true" : "false");
+      setAttr(b, "aria-selected", on ? "true" : "false");
+      b.tabIndex = on ? 0 : -1;
+      if (on) b.scrollIntoView({block: "nearest", inline: "nearest"});
     });
     document.querySelectorAll(".view-pane").forEach((p) => {
       p.classList.toggle("active", p.id === `view-${view}`);
@@ -3191,6 +3389,7 @@ curl ${origin}/v1/messages \\
       loadLocalModels();
     }
     if (view === "engine") loadEngineStatus();
+    if (view === "cloud-gpu") renderCloudGPU(state.cloudGPU);
     if (view === "api") return loadGatewayStatus();
     if (view === "config") {
       updateSaveStatePill();
@@ -3206,20 +3405,23 @@ curl ${origin}/v1/messages \\
   /* ---------- Event Wiring ---------- */
   $("btnPower").onclick = togglePower;
   $("btnRestart").onclick = restartServer;
-  if ($("btnWelcomeLaunch")) $("btnWelcomeLaunch").onclick = togglePower;
+  $("btnWelcomeLaunch").onclick = (event) => {
+    const view = event.currentTarget.dataset.goto;
+    if (view) switchView(view);
+    else togglePower();
+  };
   if ($("buildBadge")) $("buildBadge").onclick = () => switchView("engine");
   if ($("btnInstallEngine")) $("btnInstallEngine").onclick = () => installEngine({});
   if ($("btnCancelEngine")) $("btnCancelEngine").onclick = cancelEngineInstall;
   if ($("btnCancelEngineCard")) $("btnCancelEngineCard").onclick = cancelEngineInstall;
   if ($("btnRepairCudart")) $("btnRepairCudart").onclick = () => installEngine({ cudartOnly: true });
   if ($("btnUpdateRecommended")) $("btnUpdateRecommended").onclick = () => installEngine({});
-  if ($("btnRefreshEngine")) $("btnRefreshEngine").onclick = async () => { await loadEngineStatus(); toast("Runtime health refreshed"); };
-  const shortWindow = window.matchMedia("(max-height: 820px)");
+  if ($("btnRefreshEngine")) $("btnRefreshEngine").onclick = async () => { await loadEngineStatus(); toast("Runtime checked"); };
   let metricsPreference = null;
   try { metricsPreference = localStorage.getItem("forge.metrics"); } catch {}
 
   function applyMetricsPreference() {
-    const hidden = metricsPreference ? metricsPreference === "hidden" : shortWindow.matches;
+    const hidden = metricsPreference !== "shown";
     $("shell").classList.toggle("metrics-hidden", hidden);
     const button = $("btnToggleMetrics");
     button.classList.toggle("active", !hidden);
@@ -3234,15 +3436,41 @@ curl ${origin}/v1/messages \\
     applyMetricsPreference();
   }
 
+  const tabList = document.querySelector(".sb-nav");
+  const narrowNav = window.matchMedia("(max-width: 700px)");
+  function labelNavigation() {
+    setAttr(tabList, "aria-orientation", narrowNav.matches ? "horizontal" : "vertical");
+  }
+  narrowNav.addEventListener("change", labelNavigation);
+  labelNavigation();
+  tabList.addEventListener("keydown", (event) => {
+    const tabs = [...tabList.querySelectorAll(".nav-item")];
+    const index = tabs.indexOf(event.target);
+    if (index < 0) return;
+    const axis = narrowNav.matches ? ["ArrowLeft", "ArrowRight"] : ["ArrowUp", "ArrowDown"];
+    const next = event.key === "Home" ? 0 : event.key === "End" ? tabs.length - 1
+      : event.key === axis[0] ? (index + tabs.length - 1) % tabs.length
+      : event.key === axis[1] ? (index + 1) % tabs.length : -1;
+    if (next < 0) return;
+    event.preventDefault();
+    tabs[next].focus();
+    switchView(tabs[next].dataset.view);
+  });
+  document.addEventListener("pointerdown", (event) => {
+    for (const id of ["chatSettings", "modelDetails"]) {
+      const details = $(id);
+      if (details.open && !details.contains(event.target)) details.open = false;
+    }
+  });
+
   $("btnToggleMetrics").onclick = toggleMetrics;
-  shortWindow.addEventListener("change", applyMetricsPreference);
   applyMetricsPreference();
 
   document.querySelectorAll(".nav-item").forEach((btn) => { btn.onclick = () => switchView(btn.dataset.view); });
   document.querySelectorAll(".rc-step").forEach((btn) => { btn.onclick = () => switchView(btn.dataset.goto || "overview"); });
 
   $("btnChat").onclick = () => apiFetch("/api/open-chat", { method: "POST" }, true).catch(() => toast("ForgeLlama service offline"));
-  $("btnCopyEndpoint").onclick = () => copyText($("endpointText").dataset.full || "http://127.0.0.1:9931/v1", "API endpoint copied");
+  $("btnCopyEndpoint").onclick = () => copyText($("endpointText").dataset.full, "API endpoint copied");
   $("btnOpenModels").onclick = () => apiFetch("/api/open-folder", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ target: "models" }) }, true).catch(() => {});
   $("btnOpenLogs").onclick = () => apiFetch("/api/open-folder", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ target: "logs" }) }, true).catch(() => {});
   $("btnHelp").onclick = () => $("helpModal").classList.remove("hidden");
@@ -3274,7 +3502,7 @@ curl ${origin}/v1/messages \\
 
   // Hub & Local Models wiring
   $("btnGoDiscover").onclick = () => switchView("hub");
-  $("btnRefreshLocal").onclick = async () => { await loadLocalModels(); await loadConfig(); toast("Models folder rescanned"); };
+  $("btnRefreshLocal").onclick = async () => { await loadLocalModels(); await loadConfig(); toast("Library rescanned"); };
   $("btnRefreshModels").onclick = async () => {
     await loadLocalModels();
     await loadConfig();
@@ -3335,14 +3563,20 @@ curl ${origin}/v1/messages \\
   };
 
   // Chat & Speed Studio wiring
-  $("btnToggleSysPrompt").onclick = () => $("sysPromptBar").classList.toggle("hidden");
   document.querySelectorAll("[data-bench]").forEach((btn) => {
     btn.onclick = () => {
       const prompt = BENCH_PROMPTS[btn.dataset.bench];
-      if (prompt) runBenchPrompt(prompt);
+      if (!prompt) return;
+      $("benchPrompt").value = prompt;
+      $("benchPrompt").focus();
+      autoSizeComposer();
+      renderChatWorkspace();
     };
   });
-  $("benchPrompt").addEventListener("input", autoSizeComposer);
+  $("benchPrompt").addEventListener("input", () => {
+    autoSizeComposer();
+    renderChatWorkspace();
+  });
   $("benchPrompt").addEventListener("keydown", (e) => {
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing && e.keyCode !== 229) {
       e.preventDefault();
@@ -3375,11 +3609,14 @@ curl ${origin}/v1/messages \\
   $("btnBenchClear").onclick = () => {
     if (state.benchAbort) state.benchAbort.abort();
     state.chatMessages = [];
+    state.chatBackend = "";
     $("chatMessages").innerHTML = "";
     $("chatMessages").classList.add("hidden");
     $("chatWelcome").classList.remove("hidden");
     if ($("btnChatJump")) $("btnChatJump").classList.add("hidden");
     ["bTtft", "bPrefill", "bDecode"].forEach((id) => { $(id).textContent = "—"; });
+    renderChatWorkspace();
+    $("benchPrompt").focus();
   };
 
   /* ---------- Universal Quick Command Palette (Ctrl+K) ---------- */
@@ -3389,12 +3626,12 @@ curl ${origin}/v1/messages \\
     const items = [
       { title: running ? "Stop AI Server" : "Start AI Server", sub: running ? `Stop active model (${s.model || "llama-server"})` : "Launch active model preset into GPU memory", cat: "Server", kbd: "L", run: () => togglePower() },
       { title: "Restart AI Server", sub: "Reload llama-server with current tuning flags", cat: "Server", kbd: "R", run: () => restartServer() },
-      { title: "Run Speed Check Prompt", sub: "Stream a live tok/s benchmark in Chat & Studio", cat: "Chat", run: () => { switchView("overview"); runBenchPrompt(BENCH_PROMPTS.speed); } },
-      { title: ["online", "downloading", "starting"].includes(state.status?.gateway?.tunnelState) ? "Stop Worldwide HTTPS Tunnel" : "Go Live Anywhere: Start HTTPS Tunnel", sub: "Expose authenticated /v1 API & Mobile Chat worldwide via Cloudflare Tunnel", cat: "Cloud", run: async () => { if (await switchView("api")) toggleGatewayTunnel(); } },
-      { title: "Pair Phone / Tablet (QR Code)", sub: "Open instant mobile Pocket Cloud Chat pairing QR code", cat: "Cloud", run: async () => { if (await switchView("api")) openQrModal(getActiveGatewayOrigin(), getActiveGatewayScopeLabel(), getSelectedGatewayKey()); } },
-      { title: "Copy OpenAI API Endpoint", sub: $("endpointText").dataset.full || "http://127.0.0.1:9931/v1", cat: "API", kbd: "C", run: () => copyText($("endpointText").dataset.full || "http://127.0.0.1:9931/v1", "API endpoint copied") },
-      { title: "Re-check Engine & GPU Runtime Doctor", sub: "Verify llama.cpp, CUDA/cudart, Adreno OpenCL, Metal or Vulkan libraries", cat: "Engine", run: () => { switchView("engine"); } },
-      { title: "Open Models Storage Folder", sub: (state.config && state.config.modelDir) || "Open local GGUF folder", cat: "Files", run: () => apiFetch("/api/open-folder", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ target: "models" }) }, true).catch(() => {}) }
+      { title: "Run speed test", sub: "Stream a live tok/s benchmark in Chat & Studio", cat: "Chat", run: () => { switchView("overview"); runBenchPrompt(BENCH_PROMPTS.speed); } },
+      { title: ["online", "downloading", "starting"].includes(state.status?.gateway?.tunnelState) ? "Stop HTTPS tunnel" : "Start HTTPS tunnel", sub: "Expose authenticated /v1 API & Mobile Chat worldwide via Cloudflare Tunnel", cat: "Cloud", run: async () => { if (await switchView("api")) toggleGatewayTunnel(); } },
+      { title: "Pair a device", sub: "Open instant mobile Pocket Cloud Chat pairing QR code", cat: "Cloud", run: async () => { if (await switchView("api")) openQrModal(getActiveGatewayOrigin(), getActiveGatewayScopeLabel(), getSelectedGatewayKey()); } },
+      { title: "Copy OpenAI API Endpoint", sub: $("endpointText").dataset.full || "http://127.0.0.1:9931/v1", cat: "API", kbd: "C", run: () => copyText($("endpointText").dataset.full, "API endpoint copied") },
+      { title: "Check runtime", sub: "Verify llama.cpp, CUDA/cudart, Adreno OpenCL, Metal or Vulkan libraries", cat: "Engine", run: () => { switchView("engine"); } },
+      { title: "Open model folder", sub: (state.config && state.config.modelDir) || "Open local GGUF folder", cat: "Files", run: () => apiFetch("/api/open-folder", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ target: "models" }) }, true).catch(() => {}) }
     ];
 
     state.presets.filter((p) => p.available !== false).forEach((p) => {
@@ -3414,26 +3651,18 @@ curl ${origin}/v1/messages \\
       });
     });
 
-    [
-      ["overview", "Go to Chat & Studio", "Interactive multi-turn chat and live tok/s monitor", "1"],
-      ["advisor", "Go to Hardware Advisor", "Best models tailored to your GPU, Spark/Snapdragon/Apple Unified Memory & RAM", "2"],
-      ["hub", "Go to Discover Models (Hugging Face)", "Search and download any GGUF model with resume", "3"],
-      ["local", "Go to My Installed Models", "Launch or delete local GGUF models on disk", "4"],
-      ["engine", "Go to Engine & Runtime Manager", "Install/update llama.cpp + CUDA/Adreno/Metal/Vulkan stacks", "5"],
-      ["config", "Go to Tuning & Flags", "Adjust context length, KV compression, GPU layers & profiles", "6"],
-      ["api", "Go to Cloud & API Gateway", "Self-host your private HTTPS API, API keys, QR mobile chat & SDK snippets", "7"],
-      ["console", "Go to Server Logs", "Inspect live llama-server diagnostic output", "8"]
-    ].forEach(([view, title, sub, kbd]) => {
-      items.push({ title, sub, cat: "View", kbd, run: () => switchView(view) });
-    });
+    for (const [index, view] of VIEW_KEYS.entries()) {
+      const name = $("tab-" + view).querySelector("span").textContent;
+      items.push({ title: "Open " + name, sub: view === "cloud-gpu" ? "SSH connection" : "", cat: "View", kbd: String(index + 1), run: () => switchView(view) });
+    }
 
     [
-      ["speed", "Profile: ⚡ Max GPU Speed", "Full GPU offload + Flash Attention + 16K Q8 cache"],
-      ["balanced", "Profile: ⚖ Balanced 32K", "Balanced 32K context + Q8 KV compression"],
+      ["speed", "Profile: ⚡ Max speed", "Full GPU offload + Flash Attention + 16K Q8 cache"],
+      ["balanced", "Profile: ⚖ Balanced", "Balanced context + Q8 KV compression"],
       ["context", "Profile: 📚 64K Long Context", "64K context + Q4 KV memory compression"],
       ["maxctx", "Profile: 🌌 Model Max Context", "Set context to this model's full native limit (e.g. 1M) with Q4 KV cache"],
       ["unified", "Profile: 🔋 Unified / ARM Optimal", "Optimized for RTX/DGX Spark, Snapdragon & Apple Silicon"],
-      ["safe", "Profile: 🛡 Low-VRAM Safe Mode", "Compact 8K context + Q4 KV cache"]
+      ["safe", "Profile: 🛡 Low VRAM", "Compact 8K context + Q4 KV cache"]
     ].forEach(([prof, title, sub]) => {
       items.push({ title, sub, cat: "Tuning", run: () => { switchView("config"); applySmartProfile(prof); } });
     });
@@ -3444,7 +3673,7 @@ curl ${origin}/v1/messages \\
   function renderCmdList() {
     const q = ($("cmdInput").value || "").trim().toLowerCase();
     const all = buildCmdItems();
-    const filtered = q ? all.filter((it) => `${it.title} ${it.sub} ${it.cat}`.toLowerCase().includes(q)) : all;
+    const filtered = q ? all.filter((it) => q.split(/\s+/).every((word) => (it.title + " " + it.sub + " " + it.cat).toLowerCase().includes(word))) : all;
     state.cmdItems = filtered;
     if (state.cmdIndex >= filtered.length) state.cmdIndex = 0;
     const list = $("cmdList");
@@ -3456,7 +3685,7 @@ curl ${origin}/v1/messages \\
       <button type="button" class="cmd-item ${idx === state.cmdIndex ? "active" : ""}" data-cidx="${idx}">
         <div class="cmd-item-left">
           <span class="cmd-item-title">${escHtml(it.title)}</span>
-          <span class="cmd-item-sub">${escHtml(it.sub)}</span>
+          ${it.sub ? '<span class="cmd-item-sub">' + escHtml(it.sub) + '</span>' : ""}
         </div>
         <div class="cmd-item-right">
           <span class="cmd-cat">${escHtml(it.cat)}</span>
@@ -3476,6 +3705,7 @@ curl ${origin}/v1/messages \\
   }
 
   function openCmdPalette() {
+    state.cmdReturnFocus = document.activeElement;
     state.cmdOpen = true;
     state.cmdIndex = 0;
     $("cmdInput").value = "";
@@ -3485,8 +3715,10 @@ curl ${origin}/v1/messages \\
   }
 
   function closeCmdPalette() {
+    if (!state.cmdOpen) return;
     state.cmdOpen = false;
     $("cmdModal").classList.add("hidden");
+    state.cmdReturnFocus?.focus();
   }
 
   function execCmdItem(idx) {
@@ -3549,7 +3781,7 @@ curl ${origin}/v1/messages \\
   $("btnSaveConfig").onclick = () => saveConfig(false);
   $("btnSaveRestart").onclick = () => saveConfig(true);
 
-  // Personal AI Cloud & API Gateway wiring
+  // API & API Gateway wiring
   if ($("btnRefreshGw")) $("btnRefreshGw").onclick = async () => { await loadGatewayStatus(); toast("Gateway status refreshed"); };
   if ($("btnToggleTunnel")) $("btnToggleTunnel").onclick = toggleGatewayTunnel;
   if ($("btnCopyActiveBase")) $("btnCopyActiveBase").onclick = () => copyText($("apiBaseUrl").textContent, "Active /v1 base URL copied");
@@ -3619,7 +3851,7 @@ curl ${origin}/v1/messages \\
   if ($("btnOpenRemoteChat")) $("btnOpenRemoteChat").onclick = () => { if (state.qrPairingUrl) window.open(state.qrPairingUrl, "_blank", "noopener"); };
 
   // Keyboard shortcuts
-  const VIEW_KEYS = ["overview", "advisor", "hub", "local", "engine", "config", "api", "console"];
+  const VIEW_KEYS = ["overview", "advisor", "hub", "local", "engine", "config", "api", "console", "cloud-gpu"];
   document.addEventListener("keydown", (e) => {
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
       e.preventDefault();
@@ -3630,6 +3862,12 @@ curl ${origin}/v1/messages \\
     const tag = (e.target && e.target.tagName) || "";
     const typing = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
     if (e.key === "Escape") {
+      const details = e.target.closest?.("#chatSettings[open], #modelDetails[open]");
+      if (details) {
+        details.open = false;
+        details.querySelector("summary").focus();
+        return;
+      }
       closeCmdPalette();
       $("helpModal").classList.add("hidden");
       $("deleteModal").classList.add("hidden");
@@ -3648,9 +3886,9 @@ curl ${origin}/v1/messages \\
     if (k === "l") { e.preventDefault(); togglePower(); }
     else if (k === "r") { e.preventDefault(); restartServer(); }
     else if (k === "o") { e.preventDefault(); apiFetch("/api/open-chat", { method: "POST" }, true).catch(() => {}); }
-    else if (k === "c") { e.preventDefault(); copyText($("endpointText").dataset.full || "http://127.0.0.1:9931/v1", "API endpoint copied"); }
+    else if (k === "c") { e.preventDefault(); copyText($("endpointText").dataset.full, "API endpoint copied"); }
     else if (k === "m" || k === "z") { e.preventDefault(); toggleMetrics(); }
-    else if (k >= "1" && k <= "8") { switchView(VIEW_KEYS[parseInt(k, 10) - 1]); }
+    else if (k >= "1" && k <= "9") { switchView(VIEW_KEYS[parseInt(k, 10) - 1]); }
   });
 
   document.addEventListener("visibilitychange", () => {
@@ -3658,6 +3896,7 @@ curl ${origin}/v1/messages \\
   });
 
   /* ---------- Init ---------- */
+  renderChatWorkspace();
   loadConfig({ preserveDirty: true });
   loadLocalModels();
   if (typeof EventSource === "undefined") pollStatus();

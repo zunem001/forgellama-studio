@@ -1,6 +1,8 @@
 # Local runtime state & secrets (NEVER commit!)
 config.json
 gateway.json
+cloud-gpu.json
+cloud-known-hosts
 install-defaults.json
 /logs/
 /app-profile/

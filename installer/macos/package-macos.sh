@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ARCH="${1:-arm64}"
-VERSION="${2:-1.6.1}"
+VERSION="${2:-1.7.0}"
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 DIST="$ROOT/dist"
 mkdir -p "$DIST"
