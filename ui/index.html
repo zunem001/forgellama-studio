@@ -167,8 +167,9 @@
               <svg id="btnPowerIcon" viewBox="0 0 24 24"><polygon points="6 3 20 12 6 21 6 3" fill="currentColor" stroke="none"/></svg>
               <span id="btnPowerLabel">Start AI Server</span>
             </button>
-            <button class="icon-btn" id="btnToggleMetrics" title="Hide / Show live hardware metrics (M)">
+            <button class="icon-btn metrics-toggle" id="btnToggleMetrics" type="button" aria-controls="telemetryGrid" aria-expanded="true" title="Hide hardware metrics (M)">
               <svg viewBox="0 0 24 24"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+              <span>Metrics</span>
             </button>
           </div>
         </div>
@@ -179,6 +180,7 @@
             <select id="quickPreset" aria-label="Active model preset"></select>
           </div>
           <div class="spec-pills" id="specPills"></div>
+          <span class="spec-pill mono compact-speed hidden" id="compactSpeed" title="Latest generation speed"></span>
         </div>
 
         <!-- Staged Loading Progress Strip -->
@@ -319,7 +321,6 @@
           <div class="view-head">
             <div class="vh-left">
               <h2>Chat &amp; Speed Studio</h2>
-              <span class="vh-desc">Talk directly to your local AI model with real-time response speed &amp; reasoning trace</span>
             </div>
             <div class="vh-actions">
               <div class="score-pills" id="benchScoreBar">
@@ -354,7 +355,7 @@
                   <img class="cw-logo" src="/assets/forgellama.png" alt="">
                   <div>
                     <h3 id="cwTitle">Ready to chat privately on your GPU</h3>
-                    <p id="cwSub">100% offline inference — zero cloud fees, zero data leaving your PC. Pick a quick test below or type any message.</p>
+                    <p id="cwSub">Type a message or choose a prompt to try your model.</p>
                   </div>
                 </div>
 
@@ -368,24 +369,20 @@
 
                 <div class="starter-grid">
                   <button type="button" class="starter-card" data-bench="speed">
-                    <span class="sc-badge">⚡ Speed Check</span>
+                    <span class="sc-badge">Speed check</span>
                     <strong>Explain Mixture-of-Experts</strong>
-                    <span>Tests streaming speed &amp; tokens/sec on a clean technical explanation</span>
                   </button>
                   <button type="button" class="starter-card" data-bench="reason">
-                    <span class="sc-badge">🧠 Reasoning</span>
+                    <span class="sc-badge">Reasoning</span>
                     <strong>Multi-Step Math Puzzle</strong>
-                    <span>Verifies chain-of-thought reasoning accuracy and &lt;think&gt; trace display</span>
                   </button>
                   <button type="button" class="starter-card" data-bench="code">
-                    <span class="sc-badge">💻 Coding</span>
+                    <span class="sc-badge">Coding</span>
                     <strong>Write a Ring Buffer</strong>
-                    <span>Tests code generation quality with syntax formatting and copy buttons</span>
                   </button>
                   <button type="button" class="starter-card" data-bench="creative">
-                    <span class="sc-badge">✨ Quick Summary</span>
+                    <span class="sc-badge">Planning</span>
                     <strong>Plan a Focused Study Day</strong>
-                    <span>Everyday productivity prompt showing real-world reading &amp; writing flow</span>
                   </button>
                 </div>
               </div>
@@ -396,7 +393,7 @@
           </div>
 
           <form class="chat-composer" id="benchForm">
-            <textarea id="benchPrompt" rows="1" placeholder="Message your local AI model… (Enter to send, Shift+Enter for new line)" autocomplete="off"></textarea>
+            <textarea id="benchPrompt" rows="1" aria-label="Message your model" title="Enter to send · Shift+Enter for a new line" placeholder="Message your model…" autocomplete="off"></textarea>
             <button type="submit" class="btn btn-primary sm" id="btnBenchSend">Send</button>
           </form>
         </div>

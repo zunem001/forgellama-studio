@@ -10,10 +10,10 @@
     engineDetails: null,
     wasEngineInstalling: false,
     gateway: null,
+    tunnelEditVersion: 0,
     selectedKeyId: null,
     showSnippetKey: false,
     qrPairingUrl: "",
-    lastTunnelState: "",
     presets: [],
     selectedPresetId: null,
     configDirty: false,
@@ -25,12 +25,14 @@
     advisorShowAll: false,
     hfHighlightQuant: "",
     localModels: [],
+    libraryLoaded: false,
     deleteTarget: null,
     hfResults: [],
     hfSelectedRepo: null,
     hfRepoData: null,
     hfLoadedOnce: false,
     downloads: [],
+    sawActiveDownload: false,
     prevCompletedIds: new Set(),
     logRaw: "",
     logFilter: "all",
@@ -134,6 +136,10 @@
     if (!el) return;
     const s = String(val == null ? "" : val);
     if (el.textContent !== s) el.textContent = s;
+  }
+
+  function setAttr(el, name, value) {
+    if (el.getAttribute(name) !== value) el.setAttribute(name, value);
   }
 
   function setHtml(el, html) {
@@ -343,67 +349,73 @@
     const dEng = $("rcDotEngine");
     const vEng = $("rcValEngine");
     if (engineOK) {
-      dEng.className = "rc-dot ok";
-      vEng.textContent = doc.installedBuild ? `${(s.gpuBackend || "cpu").toUpperCase()} ${doc.installedBuild}` : "Ready";
+      setAttr(dEng, "class", "rc-dot ok");
+      setText(vEng, doc.installedBuild ? `${(s.gpuBackend || "cpu").toUpperCase()} ${doc.installedBuild}` : "Ready");
     } else if (doc.missingCudart) {
-      dEng.className = "rc-dot warn";
-      vEng.textContent = "Fix cudart";
+      setAttr(dEng, "class", "rc-dot warn");
+      setText(vEng, "Fix cudart");
     } else {
-      dEng.className = "rc-dot warn";
-      vEng.textContent = "Install";
+      setAttr(dEng, "class", "rc-dot warn");
+      setText(vEng, "Install");
     }
 
     const dMod = $("rcDotModels");
     const vMod = $("rcValModels");
     if (modelsOK) {
-      dMod.className = "rc-dot ok";
-      vMod.textContent = `${modelCount} ready`;
+      setAttr(dMod, "class", "rc-dot ok");
+      setText(vMod, `${modelCount} ready`);
+    } else if (!state.libraryLoaded) {
+      setAttr(dMod, "class", "rc-dot");
+      setText(vMod, "Checking…");
     } else {
-      dMod.className = "rc-dot warn";
-      vMod.textContent = "Get model";
+      setAttr(dMod, "class", "rc-dot warn");
+      setText(vMod, "Get model");
     }
-    $("rcStepModels").dataset.goto = modelsOK ? "local" : "advisor";
+    setAttr($("rcStepModels"), "data-goto", modelsOK ? "local" : "advisor");
 
     const dSrv = $("rcDotServer");
     const vSrv = $("rcValServer");
     if (effectiveStatus === "generating") {
-      dSrv.className = "rc-dot live";
-      vSrv.textContent = "Writing…";
+      setAttr(dSrv, "class", "rc-dot live");
+      setText(vSrv, "Writing…");
     } else if (serverOK) {
-      dSrv.className = "rc-dot ok";
-      vSrv.textContent = s.model || "Online";
+      setAttr(dSrv, "class", "rc-dot ok");
+      setText(vSrv, s.model || "Online");
     } else if (effectiveStatus === "loading") {
-      dSrv.className = "rc-dot warn";
-      vSrv.textContent = `${s.loadProgress || 0}%`;
+      setAttr(dSrv, "class", "rc-dot warn");
+      setText(vSrv, `${s.loadProgress || 0}%`);
     } else {
-      dSrv.className = "rc-dot";
-      vSrv.textContent = "Standby";
+      setAttr(dSrv, "class", "rc-dot");
+      setText(vSrv, "Standby");
     }
 
     const overall = $("rcOverall");
     if (engineOK && modelsOK && serverOK) {
-      overall.textContent = "Ready";
-      overall.className = "rc-pill ok";
+      setText(overall, "Ready");
+      setAttr(overall, "class", "rc-pill ok");
+    } else if (engineOK && !state.libraryLoaded) {
+      setText(overall, "Checking");
+      setAttr(overall, "class", "rc-pill");
     } else if (!engineOK || !modelsOK) {
-      overall.textContent = "Setup";
-      overall.className = "rc-pill warn";
+      setText(overall, "Setup");
+      setAttr(overall, "class", "rc-pill warn");
     } else {
-      overall.textContent = "Standby";
-      overall.className = "rc-pill";
+      setText(overall, "Standby");
+      setAttr(overall, "class", "rc-pill");
     }
   }
 
   /* ---------- Status Rendering ---------- */
   function applyStatus(s) {
     state.status = s;
-    $("connDot").classList.remove("offline");
+    $("connDot").classList.toggle("offline", false);
 
     const effectiveStatus = (state.benchRunning && (s.status === "ready" || s.status === "generating"))
       ? "generating"
       : (s.status || "stopped");
 
-    document.body.dataset.state = effectiveStatus;
-    $("statusRing").dataset.state = effectiveStatus;
+    setAttr(document.body, "data-state", effectiveStatus);
+    setAttr($("statusRing"), "data-state", effectiveStatus);
 
     if (effectiveStatus === "error" && state.prevState === "stopped" && state.activeView !== "console") {
       switchView("console");
@@ -418,7 +430,7 @@
     const nowInst = !!(engInfo && engInfo.installing);
     if (state.wasEngineInstalling && !nowInst) {
       loadConfig({ preserveDirty: true });
-      loadEngineStatus();
+      if (state.activeView === "engine") loadEngineStatus();
     }
     state.wasEngineInstalling = nowInst;
     if (!state.configDirty && s.serverPath && $("cfgExe") && $("cfgExe").value !== s.serverPath) {
@@ -430,9 +442,9 @@
     const buildTxt = shortBuild
       ? `${shortBuild} · ${backendTag}`
       : `llama-server · :${s.port || 9931}`;
-    buildBadge.textContent = docInfo.missingCudart
+    setText(buildBadge, docInfo.missingCudart
       ? `${buildTxt} · ⚠ cudart`
-      : (engInfo.updateAvailable && engInfo.latestTag ? `${buildTxt} · ↑ ${engInfo.latestTag}` : buildTxt);
+      : (engInfo.updateAvailable && engInfo.latestTag ? `${buildTxt} · ↑ ${engInfo.latestTag}` : buildTxt));
     buildBadge.classList.toggle("has-issue", !!docInfo.missingCudart || !s.serverExists);
     buildBadge.classList.toggle("has-update", !docInfo.missingCudart && !!engInfo.updateAvailable);
 
@@ -449,28 +461,23 @@
       const cloudLive = !!(gwSum && (gwSum.tunnelState === "online" || gwSum.bindLan));
       cloudDot.classList.toggle("hidden", !cloudLive);
     }
-    if (gwSum && gwSum.tunnelState && gwSum.tunnelState !== state.lastTunnelState) {
-      state.lastTunnelState = gwSum.tunnelState;
-      if (state.activeView === "api" || gwSum.tunnelState === "online" || gwSum.tunnelState === "error") {
-        loadGatewayStatus();
-      }
-    }
-
     const ep = (gwSum && gwSum.tunnelState === "online" && gwSum.publicUrl)
       ? `${gwSum.publicUrl.replace(/\/+$/, "")}/v1`
       : (s.endpoint || `http://127.0.0.1:${s.port || 9931}/v1`);
-    $("endpointText").textContent = ep.replace(/^https?:\/\//, "");
-    $("endpointText").dataset.full = ep;
+    setText($("endpointText"), ep.replace(/^https?:\/\//, ""));
+    setAttr($("endpointText"), "data-full", ep);
 
     // Active download indicators
     const dl = s.downloads || { activeCount: 0, speedMBps: 0, progressPct: 0 };
     const dlActive = dl.activeCount > 0;
+    if (state.sawActiveDownload && !dlActive) pollDownloads();
+    state.sawActiveDownload = dlActive;
     $("hdrDlPill").classList.toggle("hidden", !dlActive);
     $("badgeNavDl").classList.toggle("hidden", !dlActive);
     if (dlActive) {
       const spd = dl.speedMBps > 0 ? ` · ${Number(dl.speedMBps).toFixed(1)} MB/s` : "";
-      $("hdrDlText").textContent = `↓ ${Math.round(dl.progressPct || 0)}%${spd}`;
-      $("badgeNavDl").textContent = String(dl.activeCount);
+      setText($("hdrDlText"), `↓ ${Math.round(dl.progressPct || 0)}%${spd}`);
+      setText($("badgeNavDl"), String(dl.activeCount));
     }
 
     // Ring arc
@@ -480,16 +487,16 @@
     if (effectiveStatus === "loading") {
       const pct = Math.max(4, Math.min(100, s.loadProgress || 8));
       arc.style.strokeDashoffset = String(RING_CIRC * (1 - pct / 100));
-      center.innerHTML = `${pct}%`;
+      setHtml(center, `${pct}%`);
     } else if (effectiveStatus === "ready" || effectiveStatus === "generating") {
       arc.style.strokeDashoffset = "0";
-      center.innerHTML = `<span class="ring-dot"></span>`;
+      setHtml(center, `<span class="ring-dot"></span>`);
     } else if (effectiveStatus === "error") {
       arc.style.strokeDashoffset = "0";
-      center.innerHTML = `!`;
+      setHtml(center, `!`);
     } else {
       arc.style.strokeDashoffset = String(RING_CIRC);
-      center.innerHTML = `<span class="ring-dot"></span>`;
+      setHtml(center, `<span class="ring-dot"></span>`);
     }
 
     const titles = {
@@ -499,25 +506,25 @@
       generating: "Generating Response",
       error: "Server Launch Failed"
     };
-    $("statusTitle").textContent = titles[effectiveStatus] || "AI Server Standby";
+    setText($("statusTitle"), titles[effectiveStatus] || "AI Server Standby");
 
     const modelTitle = s.model || "your model";
     const gpuShort = shortGpuName(s.gpuName);
     if (effectiveStatus === "ready") {
-      $("statusHumanSub").textContent = `${modelTitle} is loaded on ${gpuShort} — chat below or connect any app at 127.0.0.1:${s.port || 9931}/v1.`;
-      $("slotBadge").textContent = "Ready for prompts";
+      setText($("statusHumanSub"), `${modelTitle} is loaded on ${gpuShort} — chat below or connect any app at 127.0.0.1:${s.port || 9931}/v1.`);
+      setText($("slotBadge"), "Ready for prompts");
     } else if (effectiveStatus === "generating") {
-      $("statusHumanSub").textContent = `${modelTitle} is actively streaming tokens on ${gpuShort}…`;
-      $("slotBadge").textContent = `${Math.max(1, s.activeSlots || 1)} active stream`;
+      setText($("statusHumanSub"), `${modelTitle} is actively streaming tokens on ${gpuShort}…`);
+      setText($("slotBadge"), `${Math.max(1, s.activeSlots || 1)} active stream`);
     } else if (effectiveStatus === "loading") {
-      $("statusHumanSub").textContent = s.loadMessage || "Preparing GPU offload and context memory…";
-      $("slotBadge").textContent = s.loadStage || "Starting";
+      setText($("statusHumanSub"), s.loadMessage || "Preparing GPU offload and context memory…");
+      setText($("slotBadge"), s.loadStage || "Starting");
     } else if (effectiveStatus === "error") {
-      $("statusHumanSub").textContent = "llama-server stopped unexpectedly — review Server Logs or check Engine & Runtime.";
-      $("slotBadge").textContent = "Action needed";
+      setText($("statusHumanSub"), "llama-server stopped unexpectedly — review Server Logs or check Engine & Runtime.");
+      setText($("slotBadge"), "Action needed");
     } else {
-      $("statusHumanSub").textContent = "Select a model preset on the right and click Start AI Server to run privately offline.";
-      $("slotBadge").textContent = "Standby";
+      setText($("statusHumanSub"), "Choose a model below, then start the server.");
+      setText($("slotBadge"), "Standby");
     }
 
     const metaBits = [];
@@ -525,7 +532,7 @@
     if (s.uptimeSec != null && effectiveStatus !== "stopped" && effectiveStatus !== "error") {
       metaBits.push(`Up ${fmtUptime(s.uptimeSec)}`);
     }
-    $("uptimeInline").textContent = metaBits.join(" · ");
+    setText($("uptimeInline"), metaBits.join(" · "));
 
     const pills = [];
     const activePresetObj = state.presets.find((p) => p.id === (s.activePreset || state.selectedPresetId));
@@ -557,31 +564,31 @@
 
     const running = effectiveStatus === "ready" || effectiveStatus === "generating" || effectiveStatus === "loading";
     const btnPower = $("btnPower");
-    btnPower.disabled = state.busyPower;
+    btnPower.toggleAttribute("disabled", state.busyPower);
     if (!running) {
-      btnPower.classList.remove("stop");
+      btnPower.classList.toggle("stop", false);
       setText($("btnPowerLabel"), "Start AI Server");
       setHtml($("btnPowerIcon"), `<polygon points="6 3 20 12 6 21 6 3" fill="currentColor" stroke="none"/>`);
     } else {
-      btnPower.classList.add("stop");
+      btnPower.classList.toggle("stop", true);
       setText($("btnPowerLabel"), effectiveStatus === "loading" ? "Cancel Load" : "Stop Server");
       setHtml($("btnPowerIcon"), `<rect x="5" y="5" width="14" height="14" rx="2" fill="currentColor" stroke="none"/>`);
     }
 
     const btnRestart = $("btnRestart");
     btnRestart.classList.toggle("hidden", !running);
-    btnRestart.disabled = state.busyPower;
+    btnRestart.toggleAttribute("disabled", state.busyPower);
     btnRestart.classList.toggle("highlight", !!s.pendingRestart);
-    $("btnRestartLabel").textContent = s.pendingRestart ? "Restart & Apply" : "Restart";
-    $("btnChat").disabled = !(effectiveStatus === "ready" || effectiveStatus === "generating");
+    setText($("btnRestartLabel"), s.pendingRestart ? "Restart & Apply" : "Restart");
+    $("btnChat").toggleAttribute("disabled", !(effectiveStatus === "ready" || effectiveStatus === "generating"));
 
     // Chat welcome offline CTA
     const cwOff = $("cwOfflineCta");
     if (cwOff) cwOff.classList.toggle("hidden", effectiveStatus === "ready" || effectiveStatus === "generating" || effectiveStatus === "loading");
     if ($("cwTitle")) {
-      $("cwTitle").textContent = (effectiveStatus === "ready" || effectiveStatus === "generating")
+      setText($("cwTitle"), (effectiveStatus === "ready" || effectiveStatus === "generating")
         ? `Chatting privately with ${s.model || "your local AI"}`
-        : "Welcome to ForgeLlama Studio";
+        : "Welcome to ForgeLlama Studio");
     }
 
     // Staged loading bar
@@ -589,9 +596,9 @@
     loadStrip.classList.toggle("hidden", effectiveStatus !== "loading");
     if (effectiveStatus === "loading") {
       const pct = Math.max(6, Math.min(100, s.loadProgress || 8));
-      $("loadStage").textContent = s.loadStage || "Loading";
-      $("loadMsg").textContent = s.loadMessage || "Preparing runtime…";
-      $("loadPct").textContent = `${pct}%`;
+      setText($("loadStage"), s.loadStage || "Loading");
+      setText($("loadMsg"), s.loadMessage || "Preparing runtime…");
+      setText($("loadPct"), `${pct}%`);
       $("loadBarFill").style.width = `${pct}%`;
       [...$("loadSteps").children].forEach((sp) => {
         const min = Number(sp.dataset.min || 0);
@@ -603,8 +610,23 @@
     updateReadinessCard(s, effectiveStatus);
     renderAlertStrip(s, effectiveStatus);
     renderEngineStrip(s);
-    updateSaveStatePill();
+    if (state.activeView === "config") updateSaveStatePill();
+    const speed = s.tokensPerSec || state.clientTps;
+    const showSpeed = speed > 0 && (effectiveStatus === "ready" || effectiveStatus === "generating");
+    $("compactSpeed").classList.toggle("hidden", !showSpeed);
+    if (showSpeed) setText($("compactSpeed"), `${Number(speed).toFixed(1)} tok/s`);
+    if (!$("shell").classList.contains("metrics-hidden")) renderMetrics(s, effectiveStatus);
+    if (state.activeView === "api") updateApiTab(s);
 
+    const logChanged = (s.logModUnix || 0) !== state.lastLogMod || (s.logSize || 0) !== state.lastLogSize;
+    if (logChanged && (state.activeView === "console" || effectiveStatus === "error")) {
+      state.lastLogMod = s.logModUnix || 0;
+      state.lastLogSize = s.logSize || 0;
+      pollLog();
+    }
+  }
+
+  function renderMetrics(s, effectiveStatus) {
     // Telemetry 1: Generation Speed (with plain-English words/sec!)
     const liveTps = s.tokensPerSec || state.clientTps;
     const livePrefill = s.promptTokensPerSec || state.clientPrefill;
@@ -619,10 +641,10 @@
         : "Server on standby");
     }
     const tagMet = $("tagMetrics");
-    if (effectiveStatus === "generating") { setText(tagMet, "Streaming"); tagMet.className = "mc-tag live"; }
-    else if (s.metricsEnabled) { setText(tagMet, "Live"); tagMet.className = "mc-tag live"; }
-    else if (effectiveStatus === "ready") { setText(tagMet, "Ready"); tagMet.className = "mc-tag"; }
-    else { setText(tagMet, "Standby"); tagMet.className = "mc-tag"; }
+    if (effectiveStatus === "generating") { setText(tagMet, "Streaming"); setAttr(tagMet, "class", "mc-tag live"); }
+    else if (s.metricsEnabled) { setText(tagMet, "Live"); setAttr(tagMet, "class", "mc-tag live"); }
+    else if (effectiveStatus === "ready") { setText(tagMet, "Ready"); setAttr(tagMet, "class", "mc-tag"); }
+    else { setText(tagMet, "Standby"); setAttr(tagMet, "class", "mc-tag"); }
     setText($("mTpsFootLeft"), livePrefill ? `Prompt read: ${Number(livePrefill).toFixed(0)} tok/s` : "Prompt read: —");
     setText($("mTpsFootRight"), `${fmtInt(s.totalTokens || 0)} tokens`);
     renderSparkline($("sparkTps"), (s.history && s.history.tps) || [], "#34d399", null);
@@ -670,15 +692,6 @@
       renderSparkline($("sparkRam"), (s.history && s.history.cpu) || [], "#a78bfa", 100);
     }
 
-    // Fetch logs on-demand ONLY when log file changed and user is viewing logs or hit an error
-    const logChanged = (s.logModUnix || 0) !== state.lastLogMod || (s.logSize || 0) !== state.lastLogSize;
-    if (logChanged && (state.activeView === "console" || effectiveStatus === "error")) {
-      state.lastLogMod = s.logModUnix || 0;
-      state.lastLogSize = s.logSize || 0;
-      pollLog();
-    }
-
-    updateApiTab(s);
   }
 
   function setBar(id, pct, warnAt, hotAt) {
@@ -694,10 +707,10 @@
     const actions = $("alertActions");
     if (state.backendOffline) {
       strip.classList.remove("hidden");
-      strip.dataset.kind = "warn";
-      $("alertIcon").textContent = "!";
-      $("alertText").textContent = "ForgeLlama Studio background service is not reachable. Click Reconnect to auto-discover or wake it.";
-      actions.innerHTML = `<button class="mini-btn accent" id="alWakeBackend">Reconnect / Wake</button>`;
+      setAttr(strip, "data-kind", "warn");
+      setText($("alertIcon"), "!");
+      setText($("alertText"), "ForgeLlama Studio background service is not reachable. Click Reconnect to auto-discover or wake it.");
+      setHtml(actions, `<button class="mini-btn accent" id="alWakeBackend">Reconnect / Wake</button>`);
       $("alWakeBackend").onclick = async () => {
         const ok = (await discoverLiveBackend()) || (await wakeBackendService());
         if (ok) { toast("Reconnected to ForgeLlama Studio"); await pollStatus(); }
@@ -707,15 +720,15 @@
     }
     if (s.lastError && effectiveStatus === "error") {
       strip.classList.remove("hidden");
-      strip.dataset.kind = "error";
-      $("alertIcon").textContent = "!";
-      $("alertText").textContent = s.lastError;
+      setAttr(strip, "data-kind", "error");
+      setText($("alertIcon"), "!");
+      setText($("alertText"), s.lastError);
       const isOOM = s.lastErrorKind === "oom" || /out of gpu memory|out of memory|cudamalloc/i.test(s.lastError);
       const isArch = s.lastErrorKind === "arch" || /unknown model architecture|architecture not supported/i.test(s.lastError);
       const extraBtn = isOOM
         ? `<button class="mini-btn accent" id="alAutoFixOom">⚡ Auto-Fix Memory &amp; Launch</button>`
         : (isArch ? `<button class="mini-btn accent" id="alOpenEngine">↑ Update Engine</button>` : "");
-      actions.innerHTML = `${extraBtn}<button class="mini-btn" id="alViewLog">View Logs</button><button class="mini-btn" id="alDismissErr">Dismiss</button>`;
+      setHtml(actions, `${extraBtn}<button class="mini-btn" id="alViewLog">View Logs</button><button class="mini-btn" id="alDismissErr">Dismiss</button>`);
       if ($("alAutoFixOom")) $("alAutoFixOom").onclick = autoFixMemoryAndLaunch;
       if ($("alOpenEngine")) $("alOpenEngine").onclick = () => switchView("engine");
       $("alViewLog").onclick = () => switchView("console");
@@ -724,22 +737,22 @@
     }
     if (s.warning) {
       strip.classList.remove("hidden");
-      strip.dataset.kind = "warn";
-      $("alertIcon").textContent = "!";
-      $("alertText").textContent = s.warning;
-      actions.innerHTML = "";
+      setAttr(strip, "data-kind", "warn");
+      setText($("alertIcon"), "!");
+      setText($("alertText"), s.warning);
+      setHtml(actions, "");
       return;
     }
     if (s.pendingRestart) {
       strip.classList.remove("hidden");
-      strip.dataset.kind = "info";
-      $("alertIcon").textContent = "↻";
-      $("alertText").textContent = "Model or tuning settings changed while server is running. Restart to apply your updates.";
-      actions.innerHTML = `<button class="mini-btn accent" id="alRestartNow">Restart &amp; Apply</button>`;
+      setAttr(strip, "data-kind", "info");
+      setText($("alertIcon"), "↻");
+      setText($("alertText"), "Model or tuning settings changed while server is running. Restart to apply your updates.");
+      setHtml(actions, `<button class="mini-btn accent" id="alRestartNow">Restart &amp; Apply</button>`);
       $("alRestartNow").onclick = restartServer;
       return;
     }
-    strip.classList.add("hidden");
+    strip.classList.toggle("hidden", true);
   }
 
   /* ---------- Engine & Runtime Manager ---------- */
@@ -760,38 +773,38 @@
     const btnCancel = $("btnCancelEngine");
     const progWrap = $("engProgWrap");
     if (eng.installing) {
-      $("engTitle").textContent = `Installing llama.cpp runtime (${eng.variant || "auto"})…`;
-      $("engSub").textContent = eng.stage || "Downloading official release…";
+      setText($("engTitle"), `Installing llama.cpp runtime (${eng.variant || "auto"})…`);
+      setText($("engSub"), eng.stage || "Downloading official release…");
       progWrap.classList.remove("hidden");
-      $("engProgText").textContent = `${Math.round(eng.progressPct || 0)}%`;
+      setText($("engProgText"), `${Math.round(eng.progressPct || 0)}%`);
       $("engBarFill").style.width = `${Math.max(4, Math.min(100, eng.progressPct || 0))}%`;
-      btn.disabled = true;
-      btn.textContent = "Installing…";
+      btn.toggleAttribute("disabled", true);
+      setText(btn, "Installing…");
       if (btnCancel) btnCancel.classList.remove("hidden");
     } else if (eng.error) {
-      $("engTitle").textContent = "Engine installation failed";
-      $("engSub").textContent = eng.error;
+      setText($("engTitle"), "Engine installation failed");
+      setText($("engSub"), eng.error);
       progWrap.classList.add("hidden");
       if (btnCancel) btnCancel.classList.add("hidden");
-      btn.disabled = false;
-      btn.textContent = "Retry Install";
+      btn.toggleAttribute("disabled", false);
+      setText(btn, "Retry Install");
       btn.onclick = () => installEngine({});
     } else if (missingCudart) {
-      $("engTitle").textContent = "Missing NVIDIA CUDA Runtime (cudart + cuBLAS DLLs)";
-      $("engSub").textContent = `Detected ggml-cuda without companion cudart libraries. Click to repair (${eng.variant || "win-cuda-12.4-x64"}).`;
+      setText($("engTitle"), "Missing NVIDIA CUDA Runtime (cudart + cuBLAS DLLs)");
+      setText($("engSub"), `Detected ggml-cuda without companion cudart libraries. Click to repair (${eng.variant || "win-cuda-12.4-x64"}).`);
       progWrap.classList.add("hidden");
       if (btnCancel) btnCancel.classList.add("hidden");
-      btn.disabled = false;
-      btn.textContent = "Repair CUDA Runtime";
+      btn.toggleAttribute("disabled", false);
+      setText(btn, "Repair CUDA Runtime");
       btn.onclick = () => installEngine({ cudartOnly: true });
     } else {
-      $("engTitle").textContent = "Local llama.cpp engine not installed yet";
+      setText($("engTitle"), "Local llama.cpp engine not installed yet");
       const cudaNote = (eng.variant || "").includes("cuda") ? " (bundles llama.cpp + NVIDIA cudart runtime)" : "";
-      $("engSub").textContent = `Auto-detected compatible stack: ${eng.variant || "native"}${cudaNote}.`;
+      setText($("engSub"), `Auto-detected compatible stack: ${eng.variant || "native"}${cudaNote}.`);
       progWrap.classList.add("hidden");
       if (btnCancel) btnCancel.classList.add("hidden");
-      btn.disabled = false;
-      btn.textContent = "Install Compatible Stack";
+      btn.toggleAttribute("disabled", false);
+      setText(btn, "Install Compatible Stack");
       btn.onclick = () => installEngine({});
     }
   }
@@ -1180,7 +1193,7 @@
           const s = JSON.parse(ev.data);
           state.sseConnected = true;
           state.offlineStreak = 0;
-          applyStatus(s);
+          if (!document.hidden) applyStatus(s);
         } catch {}
       };
       es.onerror = () => {
@@ -1299,13 +1312,14 @@
       const r = await apiFetch("/api/models", { cache: "no-store" }, false);
       if (!r.ok) return;
       const j = await r.json();
+      state.libraryLoaded = true;
       state.localModels = toArr(j.models);
       $("localModelCount").textContent = String(state.localModels.length);
       const diskTxt = `${j.drive || "Disk"} · ${Number(j.diskFreeGB || 0).toFixed(1)} GB free`;
       ["diskSpacePill", "diskSpacePillAdv", "diskSpacePillLocal"].forEach((id) => {
         if ($(id)) $(id).textContent = diskTxt;
       });
-      renderLocalModels();
+      if (state.activeView === "local") renderLocalModels();
       if ($("cfgFlags") && $("cfgFlags").value) syncControlsFromFlags($("cfgFlags").value);
       if (state.status) updateReadinessCard(state.status, state.status.status || "stopped");
     } catch {}
@@ -2116,13 +2130,12 @@
   }
 
   async function loadConfig(opts) {
-    const preserveDirty = !!(opts && opts.preserveDirty && state.configDirty);
     try {
       const r = await apiFetch("/api/config", { cache: "no-store" }, false);
       const j = await r.json();
       state.config = j;
       state.presets = toArr(j.presets);
-      if (!preserveDirty) {
+      if (!(opts && opts.preserveDirty && state.configDirty)) {
         state.selectedPresetId = j.activePreset || (state.presets[0] && state.presets[0].id) || "";
         $("cfgExe").value = j.llamaServer || "";
         $("cfgDir").value = j.modelDir || "";
@@ -2272,36 +2285,67 @@
   }
 
   /* ---------- Multi-Turn Chat & Speed Studio (120fps rAF Coalesced) ---------- */
-  function renderRichMarkdown(text, isStreaming) {
-    const escaped = escHtml(text);
-    const codeBlocks = [];
-    let html = escaped.replace(/```([\w.+-]*)\n([\s\S]*?)```/g, (_, lang, code) => {
-      const idx = codeBlocks.length;
-      const label = lang ? lang.toLowerCase() : "code";
-      codeBlocks.push(`<div class="code-wrap"><div class="code-head"><span>${label}</span><button type="button" class="code-copy" data-copy-code="1">Copy</button></div><pre><code>${code}</code></pre></div>`);
-      return `\x00CB${idx}\x00`;
-    });
-    html = html
-      .replace(/^###\s+(.+)$/gm, `<span class="md-h">$1</span>`)
-      .replace(/^##\s+(.+)$/gm, `<span class="md-h">$1</span>`)
-      .replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>")
-      .replace(/^\s*[-*]\s+(.+)$/gm, `<span class="md-li">$1</span>`)
-      .replace(/`([^`\n]+)`/g, "<code>$1</code>");
-    html = html.replace(/\x00CB(\d+)\x00/g, (_, i) => codeBlocks[Number(i)] || "");
-    if (isStreaming) html += `<span class="stream-cursor" aria-hidden="true"></span>`;
-    return html;
-  }
+  // Commit each finished Markdown line once. Only the active text node grows between frames.
+  function createReplyRenderer(body) {
+    let line = null;
+    let code = null;
+    let fenceLength = 0;
 
-  function wireCodeCopyButtons(container) {
-    container.querySelectorAll("[data-copy-code]").forEach((btn) => {
-      if (btn.dataset.wired) return;
-      btn.dataset.wired = "1";
-      btn.onclick = () => {
-        const wrap = btn.closest(".code-wrap");
-        const codeEl = wrap && wrap.querySelector("code");
-        if (codeEl) copyText(codeEl.textContent, "Code copied");
-      };
-    });
+    function endLine(newline) {
+      const raw = line.data.replace(/\r$/, "");
+      const fence = /^ {0,3}(`{3,})([\w.+#-]*)[ \t]*$/.exec(raw);
+      if (fence && !code) {
+        const wrap = document.createElement("div");
+        wrap.className = "code-wrap";
+        wrap.innerHTML = '<div class="code-head"><span></span><button type="button" class="code-copy">Copy</button></div><pre><code></code></pre>';
+        wrap.querySelector("span").textContent = fence[2] || "code";
+        code = wrap.querySelector("code");
+        fenceLength = fence[1].length;
+        line.replaceWith(wrap);
+      } else if (code && fence && !fence[2] && fence[1].length >= fenceLength) {
+        line.remove();
+        code = null;
+      } else {
+        if (code) {
+          if (newline) line.appendData("\n");
+        } else if (/^#{2,3}\s|^\s*[-*]\s|`|\*\*/.test(raw)) {
+          let html = escHtml(raw).replace(/`([^`]+)`|\*\*([^*]+)\*\*/g, (_, literal, bold) =>
+            literal !== undefined ? `<code>${literal}</code>` : `<strong>${bold}</strong>`);
+          html = html.replace(/^#{2,3}\s+(.+)$/, '<span class="md-h">$1</span>')
+            .replace(/^\s*[-*]\s+(.+)$/, '<span class="md-li">$1</span>');
+          const template = document.createElement("template");
+          template.innerHTML = html;
+          line.replaceWith(template.content);
+          if (newline) body.append("\n");
+        } else if (newline) {
+          line.appendData("\n");
+        }
+      }
+      line = null;
+    }
+
+    return {
+      append(chunk) {
+        if (!chunk) return;
+        if (!body.classList.contains("streaming")) {
+          body.replaceChildren();
+          body.classList.add("streaming");
+        }
+        const lines = chunk.split("\n");
+        for (let i = 0; i < lines.length; i++) {
+          if (!line) {
+            line = document.createTextNode("");
+            (code || body).append(line);
+          }
+          if (lines[i]) line.appendData(lines[i]);
+          if (i < lines.length - 1) endLine(true);
+        }
+      },
+      finish() {
+        if (line) endLine(false);
+        body.classList.remove("streaming");
+      }
+    };
   }
 
   function autoSizeComposer() {
@@ -2318,15 +2362,13 @@
       toast("Start your AI Server first to chat");
       return;
     }
-    if (state.benchAbort) {
-      state.benchAbort.abort();
-      state.benchAbort = null;
-      return;
-    }
+    if (state.benchRunning) return;
     const prompt = (promptText || "").trim();
     if (!prompt) return;
-    $("benchPrompt").value = "";
-    autoSizeComposer();
+    if (!options.reuseLastUser) {
+      $("benchPrompt").value = "";
+      autoSizeComposer();
+    }
 
     const port = s.port || 9931;
     const model = s.model || "local";
@@ -2337,6 +2379,8 @@
     const msgWrap = $("chatMessages");
     msgWrap.classList.remove("hidden");
 
+    const previousRetry = msgWrap.querySelector(".btn-regen-msg:not([hidden])");
+    if (previousRetry) previousRetry.hidden = true;
     if (!options.reuseLastUser) {
       const userRow = document.createElement("div");
       userRow.className = "msg-row user";
@@ -2376,6 +2420,12 @@
     const copyMsgBtn = asstRow.querySelector(".btn-copy-msg");
     const regenMsgBtn = asstRow.querySelector(".btn-regen-msg");
 
+    const historyLength = state.chatMessages.length;
+    const renderer = createReplyRenderer(bodyEl);
+    const reasoningText = thinkEl.appendChild(document.createTextNode(""));
+    regenMsgBtn.disabled = true;
+    copyMsgBtn.disabled = true;
+
     const streamBox = $("chatStream");
     state.chatPinnedToBottom = true;
     if ($("btnChatJump")) $("btnChatJump").classList.add("hidden");
@@ -2401,25 +2451,49 @@
     let answerBuf = "";
     let thinkBuf = "";
     let inThinkTag = false;
+    let pendingTag = "";
+    let renderedAnswer = 0;
+    let renderedReasoning = 0;
+
+    // A server can split a reasoning delimiter across any number of SSE events.
+    function readContent(piece, final = false) {
+      let text = pendingTag + piece;
+      pendingTag = "";
+      while (text) {
+        const tag = inThinkTag ? "</think>" : "<think>";
+        const at = text.indexOf(tag);
+        let count = at < 0 ? text.length : at;
+        if (at < 0 && !final) {
+          const possible = text.lastIndexOf("<");
+          if (possible >= 0 && tag.startsWith(text.slice(possible))) {
+            pendingTag = text.slice(possible);
+            count = possible;
+          }
+        }
+        if (inThinkTag) thinkBuf += text.slice(0, count);
+        else answerBuf += text.slice(0, count);
+        if (at < 0) break;
+        inThinkTag = !inThinkTag;
+        text = text.slice(at + tag.length);
+      }
+    }
     let chunkCount = 0;
     let serverTimings = null;
     let completionTokens = 0;
     let rafId = 0;
-    let dirtyThink = false;
-    let dirtyBody = false;
+    function drawText() {
+      if (thinkBuf.length > renderedReasoning) {
+        thinkBox.classList.remove("hidden");
+        reasoningText.appendData(thinkBuf.slice(renderedReasoning));
+        renderedReasoning = thinkBuf.length;
+      }
+      renderer.append(answerBuf.slice(renderedAnswer));
+      renderedAnswer = answerBuf.length;
+    }
 
     const flushFrame = () => {
       rafId = 0;
-      if (dirtyThink) {
-        dirtyThink = false;
-        thinkBox.classList.remove("hidden");
-        thinkEl.textContent = thinkBuf;
-      }
-      if (dirtyBody) {
-        dirtyBody = false;
-        bodyEl.innerHTML = renderRichMarkdown(answerBuf, true);
-        wireCodeCopyButtons(bodyEl);
-      }
+      drawText();
       const now = performance.now();
       const genSec = tFirst !== null ? Math.max(0.05, (now - tFirst) / 1000) : 0;
       const tokCount = (serverTimings && serverTimings.predicted_n) || completionTokens || chunkCount;
@@ -2427,7 +2501,7 @@
       const preTps = (serverTimings && serverTimings.prompt_per_second) || 0;
       if (decTps > 0) setText($("bDecode"), `${decTps.toFixed(1)} tok/s`);
       if (preTps > 0) setText($("bPrefill"), `${preTps.toFixed(0)} tok/s`);
-      metaLeft.innerHTML = decTps > 0 ? `<strong>${decTps.toFixed(1)} tok/s</strong> (≈ ${Math.max(1, Math.round(decTps * 0.75))} words/s)` : "Generating…";
+      setHtml(metaLeft, decTps > 0 ? `<strong>${decTps.toFixed(1)} tok/s</strong> (≈ ${Math.max(1, Math.round(decTps * 0.75))} words/s)` : "Generating…");
       setText(metaRight, `${tokCount} tokens`);
       if (state.chatPinnedToBottom) {
         streamBox.scrollTop = streamBox.scrollHeight;
@@ -2458,10 +2532,9 @@
       const decoder = new TextDecoder("utf-8");
       let pending = "";
 
-      while (true) {
+      stream: while (true) {
         const { value, done } = await reader.read();
-        if (done) break;
-        pending += decoder.decode(value, { stream: true });
+        pending += done ? decoder.decode() + "\n" : decoder.decode(value, { stream: true });
         const lines = pending.split("\n");
         pending = lines.pop() || "";
 
@@ -2469,10 +2542,14 @@
           const line = rawLine.trim();
           if (!line.startsWith("data:")) continue;
           const payload = line.slice(5).trim();
-          if (payload === "[DONE]") continue;
+          if (payload === "[DONE]") {
+            await reader.cancel();
+            break stream;
+          }
           let obj;
           try { obj = JSON.parse(payload); } catch { continue; }
 
+          if (obj.error) throw new Error(obj.error.message || "The model returned an error.");
           if (obj.timings) serverTimings = obj.timings;
           if (obj.usage && obj.usage.completion_tokens) completionTokens = obj.usage.completion_tokens;
           const delta = obj.choices && obj.choices[0] && obj.choices[0].delta;
@@ -2483,41 +2560,23 @@
             if (tFirst === null) { tFirst = now; setText($("bTtft"), `${Math.round(tFirst - tStart)} ms`); }
             chunkCount++;
             thinkBuf += delta.reasoning_content;
-            dirtyThink = true;
             scheduleFrame();
           }
           if (delta.content) {
             if (tFirst === null) { tFirst = now; setText($("bTtft"), `${Math.round(tFirst - tStart)} ms`); }
             chunkCount++;
-            let piece = delta.content;
-            if (piece.includes("<think>")) { inThinkTag = true; piece = piece.replace("<think>", ""); }
-            if (piece.includes("</think>")) {
-              const parts = piece.split("</think>");
-              thinkBuf += parts[0];
-              inThinkTag = false;
-              dirtyThink = true;
-              piece = parts.slice(1).join("");
-            }
-            if (inThinkTag) {
-              thinkBuf += piece;
-              dirtyThink = true;
-            } else if (piece) {
-              answerBuf += piece;
-              dirtyBody = true;
-            }
+            readContent(delta.content);
             scheduleFrame();
           }
         }
+        if (done) break;
       }
 
-      if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
-      if (thinkBuf) { thinkBox.classList.remove("hidden"); thinkEl.textContent = thinkBuf; }
-      if (answerBuf) {
-        bodyEl.innerHTML = renderRichMarkdown(answerBuf, false);
-        wireCodeCopyButtons(bodyEl);
-      } else if (thinkBuf) {
-        bodyEl.textContent = "(Response completed inside Thinking Process above)";
-      }
+      if (!asstRow.isConnected) return;
+      readContent("", true);
+      drawText();
+      if (!answerBuf && thinkBuf) bodyEl.textContent = "(Response completed inside Thinking Process above)";
+      if (!answerBuf && !thinkBuf) bodyEl.textContent = "The model returned an empty response.";
 
       const totalElapsed = (performance.now() - tStart) / 1000;
       const finalTok = (serverTimings && serverTimings.predicted_n) || completionTokens || chunkCount;
@@ -2532,19 +2591,6 @@
       }
       if (finalPrefill > 0) { setText($("bPrefill"), `${finalPrefill.toFixed(0)} tok/s`); state.clientPrefill = finalPrefill; }
       setText(metaRight, `${finalTok} tokens · ${totalElapsed.toFixed(1)}s`);
-      copyMsgBtn.onclick = () => copyText(answerBuf || thinkBuf, "Response copied");
-      regenMsgBtn.onclick = () => {
-        if (state.benchRunning) return;
-        if (state.chatMessages.length > 0 && state.chatMessages[state.chatMessages.length - 1].role === "assistant") {
-          state.chatMessages.pop();
-        }
-        asstRow.remove();
-        runBenchPrompt(prompt, { reuseLastUser: true });
-      };
-
-      if (answerBuf) state.chatMessages.push({ role: "assistant", content: answerBuf });
-      if (state.chatPinnedToBottom) streamBox.scrollTop = streamBox.scrollHeight;
-
       if (finalDecode > 0 || finalPrefill > 0) {
         apiFetch("/api/client-metrics", {
           method: "POST",
@@ -2553,19 +2599,38 @@
         }, false).catch(() => {});
       }
     } catch (err) {
-      if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
+      if (!asstRow.isConnected) return;
+      readContent("", true);
+      drawText();
       if (err.name === "AbortError") {
-        if (answerBuf) {
-          bodyEl.innerHTML = renderRichMarkdown(answerBuf, false);
-          wireCodeCopyButtons(bodyEl);
-        }
+        if (!answerBuf) bodyEl.textContent = "Generation stopped.";
         toast("Generation stopped");
         metaLeft.textContent = "Stopped by user";
       } else {
-        bodyEl.textContent = `Request error: ${err.message}`;
-        metaLeft.textContent = "Error";
+        if (!answerBuf) bodyEl.textContent = err.message;
+        metaLeft.textContent = `Request error: ${err.message}`;
       }
     } finally {
+      if (rafId) cancelAnimationFrame(rafId);
+      renderer.finish();
+      if (asstRow.isConnected) {
+        if (answerBuf) state.chatMessages.push({ role: "assistant", content: answerBuf });
+        copyMsgBtn.disabled = !(answerBuf || thinkBuf);
+        copyMsgBtn.onclick = () => copyText(answerBuf || thinkBuf, "Response copied");
+        regenMsgBtn.disabled = false;
+        regenMsgBtn.onclick = () => {
+          if (state.benchRunning) return;
+          if (!["ready", "generating"].includes(state.status?.status)) {
+            toast("Start your AI Server first to retry");
+            return;
+          }
+          state.chatMessages.length = historyLength;
+          asstRow.remove();
+          runBenchPrompt(prompt, { reuseLastUser: true });
+        };
+        if (state.chatPinnedToBottom) streamBox.scrollTop = streamBox.scrollHeight;
+      }
+      $("btnChatJump").classList.add("hidden");
       state.benchAbort = null;
       state.benchRunning = false;
       $("dotBenchLive").classList.add("hidden");
@@ -2577,15 +2642,19 @@
 
   /* ---------- Personal AI Cloud & Authenticated API Gateway ---------- */
   async function loadGatewayStatus() {
+    const previous = state.gateway;
     try {
       const r = await apiFetch("/api/gateway/status", { cache: "no-store" }, false);
       if (!r.ok) return;
-      state.gateway = await r.json();
+      const status = await r.json();
+      if (state.gateway !== previous) return true;
+      state.gateway = status;
       const keys = toArr(state.gateway.keys);
       if (!keys.some((k) => k.id === state.selectedKeyId)) {
         state.selectedKeyId = (keys[0] && keys[0].id) || null;
       }
       renderGatewayView();
+      return true;
     } catch {}
   }
 
@@ -2700,8 +2769,8 @@ curl ${origin}/v1/messages \\
     const full = buildSdkSnippet(lang, base, model, realKey);
     const pre = $("snippetCode");
     if (pre) {
-      pre.textContent = shown;
-      pre.dataset.copyFull = full;
+      setText(pre, shown);
+      setAttr(pre, "data-copy-full", full);
     }
   }
 
@@ -2784,12 +2853,14 @@ curl ${origin}/v1/messages \\
     if ($("chkGwAutoWake")) $("chkGwAutoWake").checked = !!gw.autoWakeServer;
     if ($("chkGwPreventSleep")) $("chkGwPreventSleep").checked = !!gw.preventSleep;
     if ($("selGwRpm")) $("selGwRpm").value = String(gw.rateLimitRpm != null ? gw.rateLimitRpm : 60);
-    if ($("selGwTunnelMode")) $("selGwTunnelMode").value = gw.tunnelMode || "quick";
+    if (!state.tunnelEditVersion) {
+      $("selGwTunnelMode").value = gw.tunnelMode || "quick";
+      $("gwTokenFields").classList.toggle("hidden", $("selGwTunnelMode").value !== "token");
+      $("inpGwPort").value = String(gw.port || 9940);
+      $("inpGwHostname").value = gw.customHostname || "";
+      $("chkGwAutoTunnel").checked = !!gw.autoTunnel;
+    }
     if ($("gwTunnelModePill")) setText($("gwTunnelModePill"), gw.tunnelMode === "token" ? "Custom Domain" : "Quick Tunnel");
-    if ($("gwTokenFields")) $("gwTokenFields").classList.toggle("hidden", (gw.tunnelMode || "quick") !== "token");
-    if ($("inpGwPort") && document.activeElement !== $("inpGwPort")) $("inpGwPort").value = String(gw.port || 9940);
-    if ($("inpGwHostname") && document.activeElement !== $("inpGwHostname")) $("inpGwHostname").value = gw.customHostname || "";
-    if ($("chkGwAutoTunnel")) $("chkGwAutoTunnel").checked = !!gw.autoTunnel;
     if ($("lblGwTokenSaved")) {
       setText($("lblGwTokenSaved"), gw.hasTunnelToken ? `Saved (${gw.tunnelTokenMasked || "configured"})` : "Not saved yet");
     }
@@ -2998,8 +3069,10 @@ curl ${origin}/v1/messages \\
       if (!j.ok) toast(j.error || "Could not update gateway settings");
       else if (okMsg) toast(okMsg);
       await pollStatus();
+      return !!j.ok;
     } catch {
       toast("Gateway update request failed");
+      return false;
     }
   }
 
@@ -3095,7 +3168,7 @@ curl ${origin}/v1/messages \\
   }
 
   /* ---------- View Navigation ---------- */
-  function switchView(view) {
+  async function switchView(view) {
     state.activeView = view;
     document.querySelectorAll(".nav-item").forEach((b) => {
       const on = b.dataset.view === view;
@@ -3113,11 +3186,18 @@ curl ${origin}/v1/messages \\
       }
     }
     if (view === "advisor") loadAdvisor();
-    if (view === "local") loadLocalModels();
+    if (view === "local") {
+      if (state.libraryLoaded) renderLocalModels();
+      loadLocalModels();
+    }
     if (view === "engine") loadEngineStatus();
-    if (view === "api") loadGatewayStatus();
-    if (view === "config" && $("cfgFlags") && $("cfgFlags").value) syncControlsFromFlags($("cfgFlags").value);
+    if (view === "api") return loadGatewayStatus();
+    if (view === "config") {
+      updateSaveStatePill();
+      if ($("cfgFlags").value) syncControlsFromFlags($("cfgFlags").value);
+    }
     if (view === "hub") {
+      loadTokenStatus();
       pollDownloads();
       if (!state.hfLoadedOnce) searchHf("");
     }
@@ -3134,12 +3214,29 @@ curl ${origin}/v1/messages \\
   if ($("btnRepairCudart")) $("btnRepairCudart").onclick = () => installEngine({ cudartOnly: true });
   if ($("btnUpdateRecommended")) $("btnUpdateRecommended").onclick = () => installEngine({});
   if ($("btnRefreshEngine")) $("btnRefreshEngine").onclick = async () => { await loadEngineStatus(); toast("Runtime health refreshed"); };
-  if ($("btnToggleMetrics")) {
-    $("btnToggleMetrics").onclick = () => {
-      const hid = $("shell").classList.toggle("metrics-hidden");
-      $("btnToggleMetrics").classList.toggle("active", hid);
-    };
+  const shortWindow = window.matchMedia("(max-height: 820px)");
+  let metricsPreference = null;
+  try { metricsPreference = localStorage.getItem("forge.metrics"); } catch {}
+
+  function applyMetricsPreference() {
+    const hidden = metricsPreference ? metricsPreference === "hidden" : shortWindow.matches;
+    $("shell").classList.toggle("metrics-hidden", hidden);
+    const button = $("btnToggleMetrics");
+    button.classList.toggle("active", !hidden);
+    button.setAttribute("aria-expanded", String(!hidden));
+    button.title = (hidden ? "Show" : "Hide") + " hardware metrics (M)";
+    if (!hidden && state.status) renderMetrics(state.status, document.body.dataset.state);
   }
+
+  function toggleMetrics() {
+    metricsPreference = $("shell").classList.contains("metrics-hidden") ? "shown" : "hidden";
+    try { localStorage.setItem("forge.metrics", metricsPreference); } catch {}
+    applyMetricsPreference();
+  }
+
+  $("btnToggleMetrics").onclick = toggleMetrics;
+  shortWindow.addEventListener("change", applyMetricsPreference);
+  applyMetricsPreference();
 
   document.querySelectorAll(".nav-item").forEach((btn) => { btn.onclick = () => switchView(btn.dataset.view); });
   document.querySelectorAll(".rc-step").forEach((btn) => { btn.onclick = () => switchView(btn.dataset.goto || "overview"); });
@@ -3247,7 +3344,7 @@ curl ${origin}/v1/messages \\
   });
   $("benchPrompt").addEventListener("input", autoSizeComposer);
   $("benchPrompt").addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && !e.shiftKey) {
+    if (e.key === "Enter" && !e.shiftKey && !e.isComposing && e.keyCode !== 229) {
       e.preventDefault();
       runBenchPrompt($("benchPrompt").value);
     }
@@ -3266,7 +3363,15 @@ curl ${origin}/v1/messages \\
       $("btnChatJump").classList.add("hidden");
     };
   }
-  $("benchForm").onsubmit = (e) => { e.preventDefault(); runBenchPrompt($("benchPrompt").value); };
+  $("chatMessages").addEventListener("click", (event) => {
+    const button = event.target.closest(".code-copy");
+    if (button) copyText(button.closest(".code-wrap").querySelector("pre code").textContent, "Code copied");
+  });
+  $("benchForm").onsubmit = (e) => {
+    e.preventDefault();
+    if (state.benchAbort) state.benchAbort.abort();
+    else runBenchPrompt($("benchPrompt").value);
+  };
   $("btnBenchClear").onclick = () => {
     if (state.benchAbort) state.benchAbort.abort();
     state.chatMessages = [];
@@ -3285,10 +3390,10 @@ curl ${origin}/v1/messages \\
       { title: running ? "Stop AI Server" : "Start AI Server", sub: running ? `Stop active model (${s.model || "llama-server"})` : "Launch active model preset into GPU memory", cat: "Server", kbd: "L", run: () => togglePower() },
       { title: "Restart AI Server", sub: "Reload llama-server with current tuning flags", cat: "Server", kbd: "R", run: () => restartServer() },
       { title: "Run Speed Check Prompt", sub: "Stream a live tok/s benchmark in Chat & Studio", cat: "Chat", run: () => { switchView("overview"); runBenchPrompt(BENCH_PROMPTS.speed); } },
-      { title: (state.gateway && state.gateway.tunnel && state.gateway.tunnel.state === "online") ? "Stop Worldwide HTTPS Tunnel" : "Go Live Anywhere: Start HTTPS Tunnel", sub: "Expose authenticated /v1 API & Mobile Chat worldwide via Cloudflare Tunnel", cat: "Cloud", run: () => { switchView("api"); toggleGatewayTunnel(); } },
-      { title: "Pair Phone / Tablet (QR Code)", sub: "Open instant mobile Pocket Cloud Chat pairing QR code", cat: "Cloud", run: () => { switchView("api"); openQrModal(getActiveGatewayOrigin(), getActiveGatewayScopeLabel(), getSelectedGatewayKey()); } },
+      { title: ["online", "downloading", "starting"].includes(state.status?.gateway?.tunnelState) ? "Stop Worldwide HTTPS Tunnel" : "Go Live Anywhere: Start HTTPS Tunnel", sub: "Expose authenticated /v1 API & Mobile Chat worldwide via Cloudflare Tunnel", cat: "Cloud", run: async () => { if (await switchView("api")) toggleGatewayTunnel(); } },
+      { title: "Pair Phone / Tablet (QR Code)", sub: "Open instant mobile Pocket Cloud Chat pairing QR code", cat: "Cloud", run: async () => { if (await switchView("api")) openQrModal(getActiveGatewayOrigin(), getActiveGatewayScopeLabel(), getSelectedGatewayKey()); } },
       { title: "Copy OpenAI API Endpoint", sub: $("endpointText").dataset.full || "http://127.0.0.1:9931/v1", cat: "API", kbd: "C", run: () => copyText($("endpointText").dataset.full || "http://127.0.0.1:9931/v1", "API endpoint copied") },
-      { title: "Re-check Engine & GPU Runtime Doctor", sub: "Verify llama.cpp, CUDA/cudart, Adreno OpenCL, Metal or Vulkan libraries", cat: "Engine", run: () => { switchView("engine"); loadEngineStatus(); toast("Runtime health refreshed"); } },
+      { title: "Re-check Engine & GPU Runtime Doctor", sub: "Verify llama.cpp, CUDA/cudart, Adreno OpenCL, Metal or Vulkan libraries", cat: "Engine", run: () => { switchView("engine"); } },
       { title: "Open Models Storage Folder", sub: (state.config && state.config.modelDir) || "Open local GGUF folder", cat: "Files", run: () => apiFetch("/api/open-folder", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ target: "models" }) }, true).catch(() => {}) }
     ];
 
@@ -3461,7 +3566,11 @@ curl ${origin}/v1/messages \\
     };
   }
   if ($("btnSaveGwTunnel")) {
-    $("btnSaveGwTunnel").onclick = () => {
+    const saveTunnel = $("btnSaveGwTunnel");
+    saveTunnel.closest("details").addEventListener("input", () => { state.tunnelEditVersion++; });
+    saveTunnel.onclick = async () => {
+      const version = state.tunnelEditVersion;
+      saveTunnel.disabled = true;
       const patch = {
         tunnelMode: $("selGwTunnelMode").value,
         port: parseInt($("inpGwPort").value, 10) || 9940,
@@ -3470,8 +3579,13 @@ curl ${origin}/v1/messages \\
       };
       const tokVal = $("inpGwToken").value.trim();
       if (tokVal) patch.tunnelToken = tokVal;
-      $("inpGwToken").value = "";
-      updateGatewayConfig(patch, "Tunnel & domain settings saved");
+      const saved = await updateGatewayConfig(patch, "Tunnel & domain settings saved");
+      saveTunnel.disabled = false;
+      if (saved && state.tunnelEditVersion === version) {
+        state.tunnelEditVersion = 0;
+        $("inpGwToken").value = "";
+        renderGatewayView();
+      }
     };
   }
   if ($("gwKeyForm")) {
@@ -3535,28 +3649,19 @@ curl ${origin}/v1/messages \\
     else if (k === "r") { e.preventDefault(); restartServer(); }
     else if (k === "o") { e.preventDefault(); apiFetch("/api/open-chat", { method: "POST" }, true).catch(() => {}); }
     else if (k === "c") { e.preventDefault(); copyText($("endpointText").dataset.full || "http://127.0.0.1:9931/v1", "API endpoint copied"); }
-    else if (k === "m" || k === "z") { e.preventDefault(); $("shell").classList.toggle("metrics-hidden"); }
+    else if (k === "m" || k === "z") { e.preventDefault(); toggleMetrics(); }
     else if (k >= "1" && k <= "8") { switchView(VIEW_KEYS[parseInt(k, 10) - 1]); }
   });
 
   document.addEventListener("visibilitychange", () => {
-    if (!document.hidden) {
-      pollStatus();
-      if (!state.sseConnected) connectEventStream();
-    }
+    if (!document.hidden) pollStatus();
   });
 
   /* ---------- Init ---------- */
-  loadConfig().then(() => {
-    pollStatus();
-    connectEventStream();
-    loadAdvisor();
-    loadEngineStatus();
-    loadLocalModels();
-    loadGatewayStatus();
-    pollDownloads();
-    loadTokenStatus();
-  });
+  loadConfig({ preserveDirty: true });
+  loadLocalModels();
+  if (typeof EventSource === "undefined") pollStatus();
+  else connectEventStream();
   setInterval(() => {
     if (document.hidden) return;
     if (!state.sseConnected) pollStatus();
@@ -3564,9 +3669,8 @@ curl ${origin}/v1/messages \\
   setInterval(() => {
     if (document.hidden) return;
     const hasActive = state.downloads.some((d) => d.status === "downloading" || d.status === "queued");
-    if (hasActive || state.activeView === "hub") pollDownloads();
-    if (state.status && state.status.engine && state.status.engine.installing) loadEngineStatus();
-    const gwTunState = state.gateway && state.gateway.tunnel && state.gateway.tunnel.state;
-    if (state.activeView === "api" || gwTunState === "downloading" || gwTunState === "starting") loadGatewayStatus();
+    if (hasActive || state.sawActiveDownload || state.activeView === "hub") pollDownloads();
+    if (state.activeView === "engine" && state.status?.engine?.installing) loadEngineStatus();
+    if (state.activeView === "api") loadGatewayStatus();
   }, 1500);
 })();

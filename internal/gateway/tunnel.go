@@ -102,7 +102,7 @@ func (g *Manager) ensureCloudflared(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	req.Header.Set("User-Agent", "ForgeLlama-Studio/1.5.0")
+	req.Header.Set("User-Agent", "ForgeLlama-Studio/1.6.1")
 	cli := &http.Client{Timeout: 5 * time.Minute}
 	resp, err := cli.Do(req)
 	if err != nil {
