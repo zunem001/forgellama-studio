@@ -11,7 +11,13 @@ pub struct GGUFMeta {
     #[serde(skip_serializing_if = "String::is_empty", default)]
     pub architecture: String,
     #[serde(skip_serializing_if = "String::is_empty", default)]
+    pub file_type_kind: String,
+    #[serde(skip_serializing_if = "String::is_empty", default)]
     pub model_name: String,
+    #[serde(skip_serializing_if = "is_zero_u64", default)]
+    pub tensor_count: u64,
+    #[serde(skip_serializing_if = "is_zero_u64", default)]
+    pub embedding_length: u64,
     #[serde(skip_serializing_if = "is_zero_u32", default)]
     pub max_context: u32,
     #[serde(skip_serializing_if = "is_zero_u32", default)]
@@ -22,6 +28,10 @@ pub struct GGUFMeta {
     pub expert_used_count: u32,
     #[serde(rename = "kvBytesPerTokenF16", skip_serializing_if = "is_zero_u64", default)]
     pub kv_bytes_per_token_f16: u64,
+    #[serde(skip_serializing_if = "std::ops::Not::not", default)]
+    pub is_clip: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not", default)]
+    pub is_draft: bool,
 }
 
 fn is_zero_u32(v: &u32) -> bool {
@@ -282,9 +292,9 @@ fn parse_gguf_file(path: &str) -> GGUFMeta {
     if ver != 2 && ver != 3 {
         return GGUFMeta::default();
     }
-    if r.read_u64().is_err() {
+    let Ok(tensor_count) = r.read_u64() else {
         return GGUFMeta::default();
-    }
+    };
     let Ok(mut kv_count) = r.read_u64() else {
         return GGUFMeta::default();
     };
@@ -292,7 +302,10 @@ fn parse_gguf_file(path: &str) -> GGUFMeta {
         kv_count = 4096;
     }
 
-    let mut meta = GGUFMeta::default();
+    let mut meta = GGUFMeta {
+        tensor_count,
+        ..Default::default()
+    };
     let mut head_count: u64 = 0;
     let mut head_kv: u64 = 0;
     let mut head_kv_arr_sum: u64 = 0;
@@ -307,10 +320,30 @@ fn parse_gguf_file(path: &str) -> GGUFMeta {
     for _ in 0..kv_count {
         let Ok(k) = r.read_string(256) else { break };
         let Ok(vt) = r.read_u32() else { break };
+        if k.starts_with("clip.") {
+            meta.is_clip = true;
+        }
 
         if k == "general.architecture" && vt == GGUF_TYPE_STRING {
             if let Ok(v) = r.read_string(128) {
-                meta.architecture = v.trim().to_string();
+                let trimmed = v.trim().to_string();
+                let low = trimmed.to_lowercase();
+                if low == "clip" {
+                    meta.is_clip = true;
+                }
+                if low.contains("eagle")
+                    || low.contains("dspark")
+                    || low.contains("mtp")
+                    || low.contains("dflash")
+                    || low.contains("medusa")
+                {
+                    meta.is_draft = true;
+                }
+                meta.architecture = trimmed;
+            }
+        } else if k == "general.type" && vt == GGUF_TYPE_STRING {
+            if let Ok(v) = r.read_string(64) {
+                meta.file_type_kind = v.trim().to_lowercase();
             }
         } else if k == "general.name" && vt == GGUF_TYPE_STRING {
             if let Ok(v) = r.read_string(256) {
@@ -387,6 +420,7 @@ fn parse_gguf_file(path: &str) -> GGUFMeta {
             if let Ok(Some(v)) = r.read_int_value(vt) {
                 if v > 0 {
                     embd_len = v as u64;
+                    meta.embedding_length = embd_len;
                 }
             }
         } else if k.ends_with(".attention.key_length") {
@@ -556,5 +590,37 @@ mod tests {
 
         let meta = inspect_gguf_header(p.to_str().unwrap());
         assert_eq!(meta.kv_bytes_per_token_f16, 2048);
+    }
+
+    #[test]
+    fn test_inspect_gguf_type_clip_and_tensor_count() {
+        let dir = tempdir().unwrap();
+
+        let mut im_buf = Vec::new();
+        im_buf.extend_from_slice(b"GGUF");
+        im_buf.extend_from_slice(&3u32.to_le_bytes());
+        im_buf.extend_from_slice(&12u64.to_le_bytes());
+        im_buf.extend_from_slice(&1u64.to_le_bytes());
+        append_gguf_kv_string(&mut im_buf, "general.type", "imatrix");
+        let im_p = dir.path().join("imatrix.gguf");
+        fs::File::create(&im_p).unwrap().write_all(&im_buf).unwrap();
+        let im_meta = inspect_gguf_header(im_p.to_str().unwrap());
+        assert_eq!(im_meta.file_type_kind, "imatrix");
+        assert_eq!(im_meta.tensor_count, 12);
+        assert!(!im_meta.is_clip);
+
+        let mut clip_buf = Vec::new();
+        clip_buf.extend_from_slice(b"GGUF");
+        clip_buf.extend_from_slice(&3u32.to_le_bytes());
+        clip_buf.extend_from_slice(&288u64.to_le_bytes());
+        clip_buf.extend_from_slice(&2u64.to_le_bytes());
+        append_gguf_kv_string(&mut clip_buf, "general.architecture", "clip");
+        append_gguf_kv_string(&mut clip_buf, "clip.projector_type", "mlp");
+        let clip_p = dir.path().join("mmproj-clip.gguf");
+        fs::File::create(&clip_p).unwrap().write_all(&clip_buf).unwrap();
+        let clip_meta = inspect_gguf_header(clip_p.to_str().unwrap());
+        assert_eq!(clip_meta.architecture, "clip");
+        assert!(clip_meta.is_clip);
+        assert_eq!(clip_meta.tensor_count, 288);
     }
 }

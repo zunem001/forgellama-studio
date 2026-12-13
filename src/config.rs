@@ -13,6 +13,7 @@ pub const DEFAULT_GEMMA: &str = "-m Gemma-4-E4B-Uncensored-HauhauCS-Aggressive-Q
 #[serde(rename_all = "camelCase")]
 pub struct Config {
     #[serde(default)]
+    #[allow(dead_code)]
     pub llama_server: String,
     #[serde(default)]
     pub model_dir: String,
@@ -38,6 +39,7 @@ pub struct InstallDefaults {
     #[serde(default)]
     pub model_dir: String,
     #[serde(default)]
+    #[allow(dead_code)]
     pub llama_server: String,
     #[serde(default)]
     pub auto_install_engine: bool,

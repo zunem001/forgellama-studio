@@ -27,6 +27,7 @@ const SPECS: &[VersionSpec] = &[
 ];
 
 pub struct Matrix {
+    #[allow(dead_code)]
     pub version: usize,
     pub size: usize,
     pub modules: Vec<Vec<bool>>,

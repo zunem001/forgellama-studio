@@ -580,13 +580,15 @@
                 <!-- 1-Click Smart Tuning Profiles -->
                 <div class="smart-profiles-bar">
                   <span class="sp-title">Profiles</span>
-                  <button type="button" class="chip-btn accent" data-profile="speed" title="Offload all layers to GPU with Flash Attention">Max speed</button>
+                  <button type="button" class="chip-btn accent" data-profile="auto" title="Auto-compute hardware &amp; weight-aware flags (MoE offloading, KV quantization, thread count, draft booster)">⚡ Auto-Optimize</button>
+                  <button type="button" class="chip-btn" data-profile="speed" title="Offload all layers to GPU with Flash Attention">Max speed</button>
                   <button type="button" class="chip-btn" data-profile="balanced" title="Balanced 32K context with Q8 KV cache">Balanced</button>
                   <button type="button" class="chip-btn" data-profile="context" title="64K long context with Q4 KV memory compression">64K context</button>
                   <button type="button" class="chip-btn" data-profile="maxctx" id="btnProfileMaxCtx" title="Set context window to this model's full native limit (e.g. 1M) with Q4 KV compression &amp; Flash Attention">Max context</button>
                   <button type="button" class="chip-btn" data-profile="unified" title="Tuned for NVIDIA RTX/DGX Spark, Snapdragon X/X2 & Apple Silicon Unified Memory">Unified memory</button>
                   <button type="button" class="chip-btn" data-profile="safe" title="Compact 8K context & Q4 cache for tight VRAM">Low VRAM</button>
                 </div>
+                <div class="opt-summary-bar hidden" id="optSummaryBar"></div>
 
                 <div class="tuner-grid">
                   <div class="tuner-field span-2">

@@ -69,6 +69,7 @@ pub struct ProcessStats {
     pub alive: bool,
     pub uptime_sec: i32,
     pub ram_gb: f64,
+    #[allow(dead_code)]
     pub name: String,
 }
 
@@ -89,6 +90,7 @@ pub trait TrayController: Send + Sync {
     fn stop(&self);
 }
 
+#[allow(dead_code)]
 struct NoopTray;
 
 impl TrayController for NoopTray {
@@ -217,6 +219,7 @@ pub fn short_model_dir_drive(dir: &str) -> String {
     }
 }
 
+#[allow(dead_code)]
 pub fn split_command_args(s: &str) -> Vec<String> {
     let mut args = Vec::new();
     let mut cur = String::new();
@@ -495,6 +498,7 @@ pub fn open_app_window(url_str: &str, profile_dir: &str) -> Result<(), String> {
     }
 }
 
+#[allow(dead_code)]
 pub fn open_url(u: &str) -> Result<(), String> {
     #[cfg(windows)]
     {

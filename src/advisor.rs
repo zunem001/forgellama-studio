@@ -19,6 +19,7 @@ pub struct CatalogEntry {
     pub category: &'static str,
     pub architecture: &'static str,
     pub active_params_b: f64,
+    #[allow(dead_code)]
     pub total_params_b: f64,
     pub is_moe: bool,
     pub vision: bool,

@@ -1288,8 +1288,11 @@
       if (m.quantization) pills.push(`<span class="pill quant">${escHtml(m.quantization)}</span>`);
       if (m.maxContext) pills.push(`<span class="pill fit-gpu">Max ${escHtml(fmtCtxShort(m.maxContext))} ctx</span>`);
       if (m.blockCount) pills.push(`<span class="pill quant">${m.blockCount} layers</span>`);
+      if (m.expertCount >= 4) pills.push(`<span class="pill moe">MoE ${m.expertCount}×${m.expertUsedCount || "?"}</span>`);
       if (m.inUse) pills.push(`<span class="pill live">● Currently Loaded</span>`);
       if (m.kind === "mmproj") pills.push(`<span class="pill vision">Vision Projector</span>`);
+      if (m.kind === "draft") pills.push(`<span class="pill draft">⚡ Draft Booster</span>`);
+      if (m.kind === "auxiliary") pills.push(`<span class="pill warn-extreme">⚠ Auxiliary File</span>`);
       if (m.kind === "partial") pills.push(`<span class="pill partial">Incomplete Download</span>`);
       if (m.shardCount > 1) pills.push(`<span class="pill quant">${m.shardCount}/${m.expectedShards} parts</span>`);
 
@@ -1346,6 +1349,7 @@
             renderPresetCards();
             renderPresetDropdown();
             markConfigDirty(false);
+            hideOptSummary();
           }
           switchView("config");
         };
@@ -1518,6 +1522,11 @@
     const det = $("hfDetail");
     const quants = toArr(repo.quants);
     const mmprojs = toArr(repo.mmproj);
+    const drafts = toArr(repo.drafts);
+
+    const compatHtml = repo.compatWarning
+      ? `<div class="hf-compat-warn">${escHtml(repo.compatWarning)}</div>`
+      : "";
 
     const mmBarHtml = mmprojs.length > 0 ? `
       <div class="hf-mmproj-bar">
@@ -1531,6 +1540,18 @@
       </div>
     ` : "";
 
+    const draftBarHtml = drafts.length > 0 ? `
+      <div class="hf-draft-bar">
+        <label>
+          <input type="checkbox" id="chkIncludeDraft">
+          <span>⚡ Speculative Draft Booster (optional speedup — pairs alongside base model)</span>
+        </label>
+        <select id="selDraft">
+          ${drafts.map((d, idx) => `<option value="${idx}">${escHtml(d.fileName)} (${d.sizeMB} MB · ${escHtml(d.label || d.specType)}${d.installed ? " · installed" : d.saveAs !== d.fileName ? " → " + d.saveAs : ""})</option>`).join("")}
+        </select>
+      </div>
+    ` : "";
+
     det.innerHTML = `
       <div class="hf-det-head">
         <div>
@@ -1539,7 +1560,9 @@
         </div>
         <button class="mini-btn" id="btnOpenHfLink">Open on HF ↗</button>
       </div>
+      ${compatHtml}
       ${mmBarHtml}
+      ${draftBarHtml}
       <div class="quant-list" id="hfQuantList"></div>
     `;
     $("btnOpenHfLink").onclick = () => window.open(repo.url, "_blank", "noopener");
@@ -1550,22 +1573,52 @@
       return;
     }
 
-    quants.forEach((q) => {
+    const resolveActiveFit = (q) => {
+      const mmChecked = mmprojs.length > 0 && $("chkIncludeMmproj") && $("chkIncludeMmproj").checked;
+      if (mmprojs.length === 0) {
+        return { fit: q.fit, label: q.fitLabel };
+      }
+      if (mmChecked) {
+        return {
+          fit: q.fitWithMmproj || q.fit,
+          label: q.fitLabelWithMmproj || q.fitLabel,
+        };
+      }
+      return {
+        fit: q.fitNoMmproj || q.fit,
+        label: q.fitLabelNoMmproj || q.fitLabel,
+      };
+    };
+
+    const fitPillClassAndIcon = (fit) => ({
+      cls: fit === "gpu" ? "fit-gpu" : fit === "hybrid" ? "fit-hybrid" : "fit-large",
+      icon: fit === "gpu" ? "⚡" : fit === "hybrid" ? "◐" : "⚠",
+    });
+
+    const rowRefs = [];
+    const buildQuantRow = (q) => {
       const row = document.createElement("div");
       const hl = state.hfHighlightQuant && q.quant.toUpperCase().includes(state.hfHighlightQuant.toUpperCase());
-      row.className = "quant-row" + (hl ? " hl-match" : "");
-      const fitCls = q.fit === "gpu" ? "fit-gpu" : q.fit === "hybrid" ? "fit-hybrid" : "fit-large";
-      const fitIcon = q.fit === "gpu" ? "⚡" : q.fit === "hybrid" ? "◐" : "⚠";
+      const extremeCls = q.secondary && (q.qualityTier === "extreme" || q.qualityTier === "low") ? " extreme-quant" : "";
+      row.className = "quant-row" + (q.isBestPick ? " best-pick" : "") + (hl ? " hl-match" : "") + extremeCls;
+
+      const curFit = resolveActiveFit(q);
+      const { cls: fitCls, icon: fitIcon } = fitPillClassAndIcon(curFit.fit);
+      const qualWarn = q.qualityTier === "extreme" || q.qualityTier === "low";
+      const pickBadge = q.isBestPick
+        ? `<span class="pill best-pick">★ Best for your PC</span>`
+        : (q.recommended ? `<span class="pill rec">★ Sweet Spot</span>` : "");
 
       row.innerHTML = `
         <div class="qr-left">
           <div class="qr-top">
             <span class="qr-name">${escHtml(q.quant)}</span>
-            ${q.recommended ? `<span class="pill rec">★ Sweet Spot</span>` : ""}
-            <span class="pill ${fitCls}">${fitIcon} ${escHtml(q.fitLabel)}</span>
+            ${pickBadge}
+            <span class="pill quant-fit-pill ${fitCls}">${fitIcon} ${escHtml(curFit.label)}</span>
             ${q.shardCount > 1 ? `<span class="pill quant">${q.shardCount} shards</span>` : ""}
           </div>
           <div class="qr-sub">${escHtml(q.displayName)}</div>
+          ${q.qualityLabel ? `<div class="qr-qual${qualWarn ? " warn" : ""}">${escHtml(q.qualityLabel)}</div>` : ""}
         </div>
         <div class="qr-right">
           <span class="qr-size">${Number(q.sizeGB || 0).toFixed(2)} GB</span>
@@ -1574,6 +1627,9 @@
             : `<button class="mini-btn accent btn-dl-quant" ${q.fitsDisk === false ? "disabled title='Insufficient free disk space'" : ""}>${q.fitsDisk === false ? "No Space" : "Download"}</button>`}
         </div>
       `;
+
+      const fitPillEl = row.querySelector(".quant-fit-pill");
+      rowRefs.push({ q, fitPillEl });
 
       const btnDl = row.querySelector(".btn-dl-quant");
       if (btnDl) {
@@ -1585,6 +1641,12 @@
             const mm = mmprojs[idx];
             if (mm && !mm.installed) selectedMm = mm;
           }
+          let selectedDraft = null;
+          if (drafts.length > 0 && $("chkIncludeDraft") && $("chkIncludeDraft").checked) {
+            const idx = parseInt($("selDraft").value, 10) || 0;
+            const dr = drafts[idx];
+            if (dr && !dr.installed) selectedDraft = dr;
+          }
           try {
             const resp = await apiFetch("/api/downloads/start", {
               method: "POST",
@@ -1594,7 +1656,8 @@
                 title: q.displayName,
                 quant: q.quant,
                 files: toArr(q.files),
-                mmproj: selectedMm
+                mmproj: selectedMm,
+                draft: selectedDraft
               })
             }, true);
             const res = await resp.json();
@@ -1606,8 +1669,39 @@
           }
         };
       }
-      qList.appendChild(row);
-    });
+      return row;
+    };
+
+    const primaryQuants = quants.filter((q) => !q.secondary);
+    const secondaryQuants = quants.filter((q) => q.secondary);
+
+    primaryQuants.forEach((q) => qList.appendChild(buildQuantRow(q)));
+
+    if (secondaryQuants.length > 0) {
+      const detMore = document.createElement("details");
+      detMore.className = "quant-more";
+      if (primaryQuants.length === 0) detMore.open = true;
+      const summ = document.createElement("summary");
+      summ.textContent = `Extreme compression & specialized quants (1-bit / 2-bit / FP16) — ${secondaryQuants.length} option${secondaryQuants.length > 1 ? "s" : ""}`;
+      detMore.appendChild(summ);
+      const moreList = document.createElement("div");
+      moreList.className = "quant-list";
+      secondaryQuants.forEach((q) => moreList.appendChild(buildQuantRow(q)));
+      detMore.appendChild(moreList);
+      qList.appendChild(detMore);
+    }
+
+    if ($("chkIncludeMmproj")) {
+      $("chkIncludeMmproj").onchange = () => {
+        rowRefs.forEach(({ q, fitPillEl }) => {
+          if (!fitPillEl) return;
+          const next = resolveActiveFit(q);
+          const { cls, icon } = fitPillClassAndIcon(next.fit);
+          fitPillEl.className = `pill quant-fit-pill ${cls}`;
+          fitPillEl.textContent = `${icon} ${next.label}`;
+        });
+      };
+    }
   }
 
   /* ---------- HF Token Modal ---------- */
@@ -1944,15 +2038,74 @@
     markConfigDirty(true);
   }
 
-  function applySmartProfile(profile) {
+  function hideOptSummary() {
+    const bar = $("optSummaryBar");
+    if (!bar) return;
+    bar.classList.add("hidden");
+    bar.innerHTML = "";
+  }
+
+  function renderOptSummary(res) {
+    const bar = $("optSummaryBar");
+    if (!bar || !res) return;
+    const badges = toArr(res.badges)
+      .map((b) => `<span class="pill moe">${escHtml(b)}</span>`)
+      .join("");
+    const items = toArr(res.explanation)
+      .map((line) => `<li>${escHtml(line)}</li>`)
+      .join("");
+    bar.innerHTML = `
+      <div class="opt-sum-head">
+        <span class="opt-sum-title">⚡ ${escHtml(res.headline || "Hardware-Optimized Flags")}</span>
+        <span class="opt-sum-meta">~${Number(res.estimatedVramGB || 0).toFixed(1)} GB VRAM · ${Number(res.estimatedRamGB || 0).toFixed(1)} GB RAM</span>
+      </div>
+      ${badges ? `<div class="opt-sum-badges">${badges}</div>` : ""}
+      ${items ? `<ul class="opt-sum-list">${items}</ul>` : ""}
+    `;
+    bar.classList.remove("hidden");
+  }
+
+  async function applySmartProfile(profile) {
     let f = $("cfgFlags").value;
+    const meta = getActiveModelMeta();
+    const hasModelFlag = /(?:^|\s)(?:-m|--model)\s+\S+/.test(f);
+    if (hasModelFlag) {
+      const payload = {
+        presetId: state.selectedPresetId || "",
+        flags: f,
+        profile: profile || "auto",
+      };
+      if (profile === "maxctx" && meta.maxContext > 0) {
+        payload.targetContext = meta.maxContext;
+      }
+      try {
+        const resp = await apiFetch("/api/optimize-flags", {
+          method: "POST",
+          headers: { "Content-Type": "application/json; charset=utf-8" },
+          body: JSON.stringify(payload),
+        }, true);
+        if (resp.ok) {
+          const res = await resp.json();
+          if (res.ok && res.flags) {
+            $("cfgFlags").value = res.flags;
+            syncControlsFromFlags(res.flags);
+            markConfigDirty(true);
+            renderOptSummary(res);
+            toast(`${res.headline || "Applied optimized profile"} — click Save Changes or Save & Restart`);
+            return;
+          }
+        }
+      } catch {
+        // Fallback to client-side heuristic below
+      }
+    }
+
     const vramGB = (state.status && state.status.vramTotalMiB) ? (state.status.vramTotalMiB / 1024) : 0;
     const isUnified = !!(state.status && state.status.unifiedMemory);
     const hasNcmoe = /(?:^|\s)(?:-ncmoe|--n-cpu-moe)\s+\d+/.test(f);
-    const meta = getActiveModelMeta();
     const tightVram = !isUnified && vramGB > 0 && !hasNcmoe && ((meta.sizeGB || 0) + 1.5 > vramGB);
 
-    if (profile === "speed") {
+    if (profile === "speed" || profile === "auto") {
       if (tightVram) {
         f = upsertFlag(f, /(^|\s)(?:-ngl|--n-gpu-layers|--gpu-layers)\s+\S+/, "");
         f = upsertFlag(f, /(^|\s)(?:-fit|--fit)\s+\S+/, "--fit on");
@@ -1963,7 +2116,7 @@
       f = upsertFlag(f, /(^|\s)(?:-c|--ctx-size)\s+\d+/, "-c 16384");
       f = upsertFlag(f, /(^|\s)(?:-ctk|--cache-type-k)\s+\S+/, "-ctk q8_0");
       f = upsertFlag(f, /(^|\s)(?:-ctv|--cache-type-v)\s+\S+/, "-ctv q8_0");
-      toast("Applied ⚡ Max speed profile — click Save Changes or Save & Restart");
+      toast(profile === "auto" ? "Applied ⚡ Auto-Optimize profile — click Save Changes" : "Applied ⚡ Max speed profile — click Save Changes or Save & Restart");
     } else if (profile === "balanced") {
       f = upsertFlag(f, /(^|\s)(?:-ngl|--n-gpu-layers|--gpu-layers)\s+\S+/, "");
       f = upsertFlag(f, /(^|\s)(?:-fit|--fit)\s+\S+/, "--fit on");
@@ -2018,32 +2171,58 @@
     let f = ($("cfgFlags") && $("cfgFlags").value) || (state.config && state.config.flags) || "";
     if (!f) { toast("No launch flags loaded yet"); return; }
 
-    const curCtx = parseInt(readFlagVal(f, /(?:^|\s)(?:-c|--ctx-size)\s+(\d+)/), 10) || 16384;
-    const vramGB = (state.status && state.status.vramTotalMiB) ? (state.status.vramTotalMiB / 1024) : 8;
-    const hasNcmoe = /(?:^|\s)(?:-ncmoe|--n-cpu-moe)\s+\d+/.test(f);
-
-    // Step 1: Unlock llama-server's native --fit on VRAM fitter (remove rigid -ngl 99 unless using manual MoE recipe)
-    if (!hasNcmoe) {
-      f = upsertFlag(f, /(^|\s)(?:-ngl|--n-gpu-layers|--gpu-layers)\s+\S+/, "");
-      f = upsertFlag(f, /(^|\s)(?:-fit|--fit)\s+\S+/, "--fit on");
+    let appliedBackend = false;
+    if (/(?:^|\s)(?:-m|--model)\s+\S+/.test(f)) {
+      try {
+        const resp = await apiFetch("/api/optimize-flags", {
+          method: "POST",
+          headers: { "Content-Type": "application/json; charset=utf-8" },
+          body: JSON.stringify({
+            presetId: state.selectedPresetId || "",
+            flags: f,
+            profile: "safe",
+          }),
+        }, true);
+        if (resp.ok) {
+          const res = await resp.json();
+          if (res.ok && res.flags) {
+            f = res.flags;
+            renderOptSummary(res);
+            appliedBackend = true;
+            toast(`Auto-Fixed VRAM: ${res.headline || "Safe Auto-Fit profile"} — launching…`);
+          }
+        }
+      } catch {
+        // Fallback below
+      }
     }
-    f = upsertFlag(f, /(^|\s)(?:-fa|--flash-attn)\s+\S+/, "-fa on");
-    f = upsertFlag(f, /(^|\s)(?:-ctk|--cache-type-k)\s+\S+/, "-ctk q4_0");
-    f = upsertFlag(f, /(^|\s)(?:-ctv|--cache-type-v)\s+\S+/, "-ctv q4_0");
 
-    // Step 2: Fit oversized context window safely to available GPU memory
-    let nextCtx = curCtx;
-    const safeCap = vramGB <= 10 ? 32768 : (vramGB <= 18 ? 65536 : 131072);
-    if (curCtx > safeCap) {
-      nextCtx = safeCap;
-    } else if (curCtx > 8192) {
-      nextCtx = Math.max(8192, Math.floor(curCtx / 2));
+    if (!appliedBackend) {
+      const curCtx = parseInt(readFlagVal(f, /(?:^|\s)(?:-c|--ctx-size)\s+(\d+)/), 10) || 16384;
+      const vramGB = (state.status && state.status.vramTotalMiB) ? (state.status.vramTotalMiB / 1024) : 8;
+      const hasNcmoe = /(?:^|\s)(?:-ncmoe|--n-cpu-moe)\s+\d+/.test(f);
+
+      if (!hasNcmoe) {
+        f = upsertFlag(f, /(^|\s)(?:-ngl|--n-gpu-layers|--gpu-layers)\s+\S+/, "");
+        f = upsertFlag(f, /(^|\s)(?:-fit|--fit)\s+\S+/, "--fit on");
+      }
+      f = upsertFlag(f, /(^|\s)(?:-fa|--flash-attn)\s+\S+/, "-fa on");
+      f = upsertFlag(f, /(^|\s)(?:-ctk|--cache-type-k)\s+\S+/, "-ctk q4_0");
+      f = upsertFlag(f, /(^|\s)(?:-ctv|--cache-type-v)\s+\S+/, "-ctv q4_0");
+
+      let nextCtx = curCtx;
+      const safeCap = vramGB <= 10 ? 32768 : (vramGB <= 18 ? 65536 : 131072);
+      if (curCtx > safeCap) {
+        nextCtx = safeCap;
+      } else if (curCtx > 8192) {
+        nextCtx = Math.max(8192, Math.floor(curCtx / 2));
+      }
+      f = upsertFlag(f, /(^|\s)(?:-c|--ctx-size)\s+\d+/, `-c ${nextCtx}`);
+      toast(`Auto-Fixed VRAM: --fit on, q4_0 KV, ${fmtCtxShort(nextCtx)} context — launching…`);
     }
-    f = upsertFlag(f, /(^|\s)(?:-c|--ctx-size)\s+\d+/, `-c ${nextCtx}`);
 
     $("cfgFlags").value = f;
     syncControlsFromFlags(f);
-    toast(`Auto-Fixed VRAM: --fit on, q4_0 KV, ${fmtCtxShort(nextCtx)} context — launching…`);
     await apiFetch("/api/clear-error", { method: "POST" }, false).catch(() => {});
     const saved = await saveConfig(false);
     if (saved) await togglePower();
@@ -2156,6 +2335,7 @@
         renderPresetCards();
         renderPresetDropdown();
         markConfigDirty(true);
+        hideOptSummary();
       };
       box.appendChild(card);
     });
@@ -2228,6 +2408,7 @@
       renderPresetCards();
       renderPresetDropdown();
       markConfigDirty(false);
+      hideOptSummary();
       await pollStatus();
       toast("Restored factory default flags for this preset");
     } catch {
@@ -3486,6 +3667,7 @@ curl ${origin}/v1/messages \\
     $("cfgFlags").value = preset.flags;
     syncControlsFromFlags(preset.flags);
     renderPresetCards();
+    hideOptSummary();
     await saveConfig(false);
   };
 

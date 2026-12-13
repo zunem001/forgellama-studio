@@ -1,7 +1,8 @@
 //! Axum HTTP/SSE backend router and orchestration state for ForgeLlama Studio.
 
 use crate::{
-    advisor, assets, cloudgpu, config, engine, gateway, hf, models, platform, qrcode, telemetry,
+    advisor, assets, cloudgpu, config, engine, gateway, hf, models, optimizer, platform, qrcode,
+    telemetry,
 };
 use axum::{
     body::Body,
@@ -18,11 +19,11 @@ use serde_json::{json, Value};
 use std::convert::Infallible;
 use std::path::Path;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 use tokio::sync::{broadcast, Mutex, RwLock};
 use tower_http::compression::CompressionLayer;
 
-pub const APP_VERSION: &str = "2.0.0";
+pub const APP_VERSION: &str = "2.1.0";
 
 pub struct App {
     pub data_dir: String,
@@ -306,7 +307,10 @@ impl App {
 
     pub async fn build_config_payload(&self) -> Value {
         let mut cfg = self.config.read().await.clone();
-        let presets = models::build_presets(&cfg);
+        let snap = self.telemetry.get_snapshot().await;
+        let specs = self.live_specs(&snap).await;
+        let caps = self.engine.probe_capabilities(&cfg.llama_server);
+        let presets = models::build_presets(&cfg, &specs, &caps);
         if cfg.flags.trim().is_empty() {
             if let Some(active) = presets.iter().find(|p| p.id == cfg.active_preset) {
                 cfg.flags = active.flags.clone();
@@ -376,14 +380,69 @@ impl App {
 
         if let Some(m_idx) = args.iter().position(|a| a == "-m" || a == "--model") {
             if let Some(m_arg) = args.get(m_idx + 1) {
-                let candidate = if Path::new(m_arg).is_absolute() {
-                    Path::new(m_arg).to_path_buf()
+                let raw_m = m_arg.trim_matches('"');
+                let candidate = if Path::new(raw_m).is_absolute() {
+                    Path::new(raw_m).to_path_buf()
                 } else {
-                    Path::new(&cfg.model_dir).join(m_arg)
+                    Path::new(&cfg.model_dir).join(raw_m)
                 };
                 if !candidate.is_file() {
                     return Err(format!(
                         "Model GGUF file not found: {}",
+                        candidate.to_string_lossy()
+                    ));
+                }
+                let full_s = candidate.to_string_lossy().to_string();
+                let fn_name = candidate
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or(raw_m)
+                    .to_string();
+                let meta = models::inspect_gguf_header(&full_s);
+                match models::classify_gguf_kind(&fn_name, &full_s, &meta) {
+                    "mmproj" => {
+                        return Err(
+                            "Selected file is a vision projector (mmproj), not a standalone language model. Pick a text/vision base model and attach mmproj via --mmproj."
+                                .to_string(),
+                        );
+                    }
+                    "auxiliary" => {
+                        return Err(
+                            "Selected GGUF is an auxiliary file (e.g., imatrix calibration or adapter data), not a runnable language model."
+                                .to_string(),
+                        );
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if let Some(mm_idx) = args.iter().position(|a| a == "--mmproj") {
+            if let Some(mm_arg) = args.get(mm_idx + 1) {
+                let raw_mm = mm_arg.trim_matches('"');
+                let candidate = if Path::new(raw_mm).is_absolute() {
+                    Path::new(raw_mm).to_path_buf()
+                } else {
+                    Path::new(&cfg.model_dir).join(raw_mm)
+                };
+                if !candidate.is_file() {
+                    return Err(format!(
+                        "Vision projector (mmproj) file not found: {}. Remove --mmproj or re-download the projector.",
+                        candidate.to_string_lossy()
+                    ));
+                }
+            }
+        }
+        if let Some(dr_idx) = args.iter().position(|a| a == "--spec-draft-model" || a == "-md") {
+            if let Some(dr_arg) = args.get(dr_idx + 1) {
+                let raw_dr = dr_arg.trim_matches('"');
+                let candidate = if Path::new(raw_dr).is_absolute() {
+                    Path::new(raw_dr).to_path_buf()
+                } else {
+                    Path::new(&cfg.model_dir).join(raw_dr)
+                };
+                if !candidate.is_file() {
+                    return Err(format!(
+                        "Speculative draft model file not found: {}. Remove --spec-draft-model or re-download the draft GGUF.",
                         candidate.to_string_lossy()
                     ));
                 }
@@ -551,6 +610,7 @@ impl App {
             .route("/api/clear-error", post(handle_clear_error))
             .route("/api/client-metrics", post(handle_client_metrics))
             .route("/api/config", get(handle_get_config).post(handle_post_config))
+            .route("/api/optimize-flags", post(handle_optimize_flags))
             .route("/api/log", get(handle_log))
             .route("/api/models", get(handle_models))
             .route("/api/models/delete", post(handle_delete_model))
@@ -988,13 +1048,16 @@ async fn handle_post_config(
     Json(req): Json<ConfigPostReq>,
 ) -> Response {
     let mut cfg = app.config.read().await.clone();
+    let snap = app.telemetry.get_snapshot().await;
+    let specs = app.live_specs(&snap).await;
 
     if let Some(ref reset_id) = req.reset_preset {
         let clean_id = reset_id.trim().to_string();
         if !clean_id.is_empty() {
             cfg.preset_overrides.remove(&clean_id);
             cfg.active_preset = clean_id.clone();
-            let presets = models::build_presets(&cfg);
+            let caps = app.engine.probe_capabilities(&cfg.llama_server);
+            let presets = models::build_presets(&cfg, &specs, &caps);
             if let Some(p) = presets.iter().find(|p| p.id == clean_id) {
                 cfg.flags = p.flags.clone();
                 cfg.server_port = config::parse_port_from_flags(&cfg.flags, cfg.server_port);
@@ -1035,6 +1098,8 @@ async fn handle_post_config(
         cfg.active_preset = ap.trim().to_string();
     }
 
+    let caps = app.engine.probe_capabilities(&cfg.llama_server);
+
     let explicit_port = req.server_port.filter(|&p| p >= 1024);
     if let Some(flags) = req.flags {
         let port = explicit_port
@@ -1053,7 +1118,7 @@ async fn handle_post_config(
     if !cfg.active_preset.is_empty() && !cfg.flags.trim().is_empty() {
         let mut baseline_cfg = cfg.clone();
         baseline_cfg.preset_overrides.remove(&cfg.active_preset);
-        let baseline_presets = models::build_presets(&baseline_cfg);
+        let baseline_presets = models::build_presets(&baseline_cfg, &specs, &caps);
         let norm_saved = config::normalize_flags(&cfg.flags);
         let is_factory = baseline_presets
             .iter()
@@ -1076,7 +1141,7 @@ async fn handle_post_config(
             .into_response();
     }
 
-    let presets = models::build_presets(&cfg);
+    let presets = models::build_presets(&cfg, &specs, &caps);
     let now_str = chrono::Local::now().format("%H:%M:%S").to_string();
     *app.last_saved_at.write().await = now_str.clone();
     *app.config.write().await = cfg.clone();
@@ -1094,6 +1159,276 @@ async fn handle_post_config(
         "modelDirExists": config::dir_exists(&cfg.model_dir),
     }))
     .into_response()
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct OptimizeFlagsReq {
+    #[serde(default)]
+    preset_id: String,
+    #[serde(default)]
+    flags: String,
+    #[serde(default)]
+    profile: String,
+    #[serde(default)]
+    target_context: Option<u32>,
+    #[serde(default)]
+    model_path: String,
+    #[serde(default)]
+    mmproj_path: String,
+    #[serde(default)]
+    draft_path: String,
+    #[serde(default)]
+    alias: String,
+    #[serde(default)]
+    port: Option<u16>,
+}
+
+fn extract_flag_val(tokens: &[String], keys: &[&str]) -> String {
+    for i in 0..tokens.len().saturating_sub(1) {
+        if keys.contains(&tokens[i].as_str()) {
+            return tokens[i + 1].trim_matches('"').to_string();
+        }
+    }
+    String::new()
+}
+
+fn infer_draft_spec(file_name: &str) -> String {
+    let low = file_name.to_lowercase();
+    if low.contains("mtp") {
+        "draft-mtp".to_string()
+    } else if low.contains("dspark") {
+        "draft-dspark".to_string()
+    } else if low.contains("eagle3") {
+        "draft-eagle3".to_string()
+    } else if low.contains("dflash") {
+        "draft-dflash".to_string()
+    } else {
+        "draft".to_string()
+    }
+}
+
+async fn handle_optimize_flags(
+    State(app): State<Arc<App>>,
+    Json(req): Json<OptimizeFlagsReq>,
+) -> Response {
+    let cfg = app.config.read().await.clone();
+    let snap = app.telemetry.get_snapshot().await;
+    let specs = app.live_specs(&snap).await;
+    let caps = app.engine.probe_capabilities(&cfg.llama_server);
+
+    let mut source_flags = if !req.flags.trim().is_empty() {
+        req.flags.clone()
+    } else {
+        cfg.flags.clone()
+    };
+
+    if source_flags.trim().is_empty() && !req.preset_id.trim().is_empty() {
+        let presets = models::build_presets(&cfg, &specs, &caps);
+        if let Some(p) = presets.iter().find(|p| p.id == req.preset_id.trim()) {
+            source_flags = p.flags.clone();
+        }
+    }
+
+    let tokens = split_cli_flags(&source_flags).unwrap_or_default();
+    let raw_model = if !req.model_path.trim().is_empty() {
+        req.model_path.trim().trim_matches('"').to_string()
+    } else {
+        let from_flags = extract_flag_val(&tokens, &["-m", "--model"]);
+        if from_flags.is_empty() && !req.preset_id.trim().is_empty() {
+            let presets = models::build_presets(&cfg, &specs, &caps);
+            if let Some(p) = presets.iter().find(|p| p.id == req.preset_id.trim()) {
+                let p_tokens = split_cli_flags(&p.flags).unwrap_or_default();
+                extract_flag_val(&p_tokens, &["-m", "--model"])
+            } else {
+                String::new()
+            }
+        } else {
+            from_flags
+        }
+    };
+
+    if raw_model.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": "No model specified to optimize." })),
+        )
+            .into_response();
+    }
+
+    let full_model_path = if Path::new(&raw_model).is_absolute() || cfg.model_dir.trim().is_empty() {
+        Path::new(&raw_model).to_path_buf()
+    } else {
+        Path::new(&cfg.model_dir).join(&raw_model)
+    };
+    if !full_model_path.is_file() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "ok": false,
+                "error": format!("Model GGUF file not found on disk: {}", full_model_path.to_string_lossy()),
+            })),
+        )
+            .into_response();
+    }
+
+    let full_model_s = full_model_path.to_string_lossy().to_string();
+    let model_base = full_model_path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or(&raw_model)
+        .to_string();
+
+    let raw_mmproj = if req.mmproj_path.trim() == "__none__" {
+        String::new()
+    } else if !req.mmproj_path.trim().is_empty() {
+        req.mmproj_path.trim().trim_matches('"').to_string()
+    } else {
+        let ext_mm = extract_flag_val(&tokens, &["--mmproj"]);
+        if !ext_mm.is_empty() {
+            ext_mm
+        } else if req.flags.trim().is_empty() && !cfg.model_dir.trim().is_empty() {
+            models::find_matching_mmproj(&cfg.model_dir, &model_base).0
+        } else {
+            String::new()
+        }
+    };
+
+    let raw_draft = if req.draft_path.trim() == "__none__" {
+        String::new()
+    } else if !req.draft_path.trim().is_empty() {
+        req.draft_path.trim().trim_matches('"').to_string()
+    } else {
+        extract_flag_val(&tokens, &["--spec-draft-model", "-md"])
+    };
+    let ext_spec_type = extract_flag_val(&tokens, &["--spec-type"]);
+
+    let profile = if req.profile.trim().is_empty() {
+        "auto".to_string()
+    } else {
+        req.profile.trim().to_ascii_lowercase()
+    };
+    let port = req
+        .port
+        .filter(|&p| p >= 1024)
+        .unwrap_or_else(|| config::parse_port_from_flags(&source_flags, cfg.server_port));
+    let alias = if !req.alias.trim().is_empty() {
+        req.alias.trim().to_string()
+    } else {
+        let a = extract_flag_val(&tokens, &["--alias", "-a"]);
+        if a.is_empty() {
+            model_base
+                .trim_end_matches(".gguf")
+                .trim_end_matches(".GGUF")
+                .to_lowercase()
+        } else {
+            a
+        }
+    };
+    let model_dir = cfg.model_dir.clone();
+    let target_context = req.target_context;
+
+    let optimized = tokio::task::spawn_blocking(move || {
+        let meta = models::inspect_gguf_header(&full_model_s);
+        let kind = models::classify_gguf_kind(&model_base, &full_model_s, &meta);
+        if kind == "mmproj" || kind == "auxiliary" {
+            return Err(format!(
+                "{} is classified as '{}' and cannot be launched as a standalone model.",
+                model_base, kind
+            ));
+        }
+
+        let m_dir = full_model_path
+            .parent()
+            .and_then(|p| p.to_str())
+            .unwrap_or(&model_dir);
+        let model_size_gb = models::model_disk_size_gb(m_dir, &model_base);
+        let (mmproj_file, mmproj_size_gb) = if !raw_mmproj.is_empty() {
+            let mm_p = if Path::new(&raw_mmproj).is_absolute() || model_dir.trim().is_empty() {
+                Path::new(&raw_mmproj).to_path_buf()
+            } else {
+                Path::new(&model_dir).join(&raw_mmproj)
+            };
+            if mm_p.is_file() {
+                let mm_dir = mm_p.parent().and_then(|p| p.to_str()).unwrap_or(&model_dir);
+                let mm_fn = mm_p
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or(&raw_mmproj);
+                let sz = models::model_disk_size_gb(mm_dir, mm_fn);
+                (raw_mmproj, sz)
+            } else {
+                (String::new(), 0.0)
+            }
+        } else {
+            (String::new(), 0.0)
+        };
+
+        let (draft_file, draft_spec_type, draft_size_gb) = if !raw_draft.is_empty() {
+            let dr_p = if Path::new(&raw_draft).is_absolute() || model_dir.trim().is_empty() {
+                Path::new(&raw_draft).to_path_buf()
+            } else {
+                Path::new(&model_dir).join(&raw_draft)
+            };
+            if dr_p.is_file() {
+                let dr_dir = dr_p.parent().and_then(|p| p.to_str()).unwrap_or(&model_dir);
+                let dr_fn = dr_p
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or(&raw_draft);
+                let sz = models::model_disk_size_gb(dr_dir, dr_fn);
+                let st = if !ext_spec_type.is_empty() {
+                    ext_spec_type
+                } else {
+                    infer_draft_spec(&raw_draft)
+                };
+                (raw_draft, st, sz)
+            } else {
+                (String::new(), String::new(), 0.0)
+            }
+        } else if profile != "safe" && !model_dir.trim().is_empty() {
+            models::find_matching_draft(&model_dir, &model_base).unwrap_or_default()
+        } else {
+            (String::new(), String::new(), 0.0)
+        };
+
+        let opt_req = optimizer::OptimizeRequest {
+            model_file: raw_model,
+            model_size_gb,
+            meta,
+            mmproj_file,
+            mmproj_size_gb,
+            draft_file,
+            draft_spec_type,
+            draft_size_gb,
+            port,
+            alias,
+            profile,
+            target_context,
+        };
+        Ok(optimizer::optimize_for_model(&opt_req, &specs, &caps))
+    })
+    .await;
+
+    match optimized {
+        Ok(Ok(res)) => {
+            let mut val = serde_json::to_value(&res).unwrap_or_else(|_| json!({}));
+            if let Some(obj) = val.as_object_mut() {
+                obj.insert("ok".into(), json!(true));
+            }
+            Json(val).into_response()
+        }
+        Ok(Err(err)) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": err })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "error": e.to_string() })),
+        )
+            .into_response(),
+    }
 }
 
 /* ---------- Logs, Models, Downloads, HF, Advisor ---------- */
@@ -1248,6 +1583,8 @@ struct StartDownloadReq {
     files: Vec<hf::RepoFile>,
     #[serde(default)]
     mmproj: Option<hf::MmprojItem>,
+    #[serde(default)]
+    draft: Option<hf::DraftItem>,
 }
 
 async fn handle_download_start(
@@ -1326,6 +1663,34 @@ async fn handle_download_start(
                         .to_string(),
                     file_name: safe_name,
                     size_bytes: mm.size,
+                    downloaded_bytes: 0,
+                    done: false,
+                });
+            }
+        }
+    }
+
+    if let Some(dr) = &req.draft {
+        if !dr.path.trim().is_empty() && !dr.installed {
+            let raw_name = if !dr.save_as.trim().is_empty() {
+                &dr.save_as
+            } else {
+                &dr.file_name
+            };
+            let safe_name = Path::new(raw_name)
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or(&dr.file_name)
+                .to_string();
+            if !safe_name.is_empty() {
+                dl_files.push(hf::DownloadFile {
+                    url: hf::build_download_url(&req.repo_id, &dr.path),
+                    dest_path: Path::new(&cfg.model_dir)
+                        .join(&safe_name)
+                        .to_string_lossy()
+                        .to_string(),
+                    file_name: safe_name,
+                    size_bytes: dr.size,
                     downloaded_bytes: 0,
                     done: false,
                 });
@@ -1873,13 +2238,6 @@ async fn handle_cloud_chat(
     resp
 }
 
-pub fn now_unix_ms() -> u128 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis())
-        .unwrap_or(0)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2004,6 +2362,36 @@ mod tests {
             assert_eq!(a_resp.status(), StatusCode::OK, "asset {}", asset);
         }
 
+        // 7. /api/optimize-flags cleanly rejects empty/missing model requests instead of panicking
+        let opt_bad = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/optimize-flags")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(r#"{"flags":"","profile":"auto"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(opt_bad.status(), StatusCode::BAD_REQUEST);
+
         app.shutdown().await;
+    }
+
+    #[test]
+    fn test_diagnose_crash_log_mmproj_and_corrupt_gguf() {
+        let (msg1, kind1) = telemetry::diagnose_crash_log(
+            "clip_model_loader: failed to load model 'mmproj-F16.gguf': invalid magic\n",
+        );
+        assert_eq!(kind1, "mmproj");
+        assert!(msg1.contains("Vision projector"));
+
+        let (msg2, kind2) = telemetry::diagnose_crash_log(
+            "llama_model_load: error loading model: not a valid GGUF file\n",
+        );
+        assert_eq!(kind2, "incomplete");
+        assert!(msg2.contains("corrupted, incomplete"));
     }
 }

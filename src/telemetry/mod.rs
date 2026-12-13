@@ -1443,6 +1443,34 @@ pub fn diagnose_crash_log(tail: &str) -> (String, String) {
     }
 
     for &raw in lines.iter().rev() {
+        let low = raw.trim().to_lowercase();
+        if low.contains("mmproj")
+            && (low.contains("invalid")
+                || low.contains("failed to load")
+                || low.contains("mismatch")
+                || low.contains("magic"))
+        {
+            return (
+                "Vision projector (mmproj) mismatch or corrupted file — remove --mmproj in Tuning & Flags or re-download matching mmproj from Discover Models.".to_string(),
+                "mmproj".to_string(),
+            );
+        }
+    }
+
+    for &raw in lines.iter().rev() {
+        let low = raw.trim().to_lowercase();
+        if low.contains("not a valid gguf")
+            || low.contains("no tensors")
+            || (low.contains("general.type") && (low.contains("invalid") || low.contains("missing")))
+        {
+            return (
+                "The GGUF file appears corrupted, incomplete, or auxiliary metadata (not runnable weights) — re-download or verify the model file.".to_string(),
+                "incomplete".to_string(),
+            );
+        }
+    }
+
+    for &raw in lines.iter().rev() {
         let mut l = raw.trim().to_string();
         let low = l.to_lowercase();
         if low.contains("failed to open gguf")

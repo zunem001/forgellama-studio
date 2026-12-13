@@ -1,6 +1,6 @@
 [package]
 name = "forgellama-studio"
-version = "2.0.0"
+version = "2.1.0"
 edition = "2021"
 description = "Native pure-Rust local LLM workstation and personal AI cloud gateway for llama.cpp"
 license = "MIT"

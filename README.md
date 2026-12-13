@@ -1,4 +1,4 @@
-# ForgeLlama Studio (v2.0.0 — Pure Rust)
+# ForgeLlama Studio (v2.1.0 — Pure Rust)
 
 A high-efficiency, native workstation UI and personal AI cloud gateway for [`llama.cpp`](https://github.com/ggml-org/llama.cpp), written in **pure Rust (Tokio + Axum)** with embedded static assets, zero Electron bloat, and zero GC overhead.
 

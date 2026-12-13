@@ -16,7 +16,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  RELEASE_VERSION: "2.0.0"
+  RELEASE_VERSION: "2.1.0"
 
 jobs:
   test-and-build-windows-x64:
@@ -140,16 +140,14 @@ jobs:
         run: |
           TAG="${GITHUB_REF#refs/tags/}"
           NOTES=$(cat <<'EOF'
-          ## ForgeLlama Studio v2.0.0 — Pure Rust Native Edition
-
-          Rebuilt completely from scratch in **pure Rust (Tokio + Axum)** with zero GC pauses, ultra-low memory footprint (~2–4 MB idle working set vs ~20 MB), in-process NVML GPU telemetry, native Win32 process/registry inspection, and zero-copy async API gateway streaming.
+          ## ForgeLlama Studio v2.1.0 — Smart Discovery, Weight-Aware Optimizer & Parallel Downloads
 
           ### Highlights
-          - **Pure Rust Runtime (`ForgeLlamaStudio.exe`)**: Async Tokio multi-thread reactor + Axum 0.8 + `rustls` TLS (zero OpenSSL/CGO runtime dependencies).
-          - **In-Process NVML & Spark Unified Memory**: Direct `nvml.dll` / `libnvidia-ml.so.1` FFI polling with automatic DGX/RTX Spark `[N/A]` UMA fallback — zero persistent `nvidia-smi` subprocess spawning.
-          - **Zero-Subprocess Process Inspection**: Native `NtQueryInformationProcess(ProcessCommandLineInformation)` on Windows + Win32 tray (`Shell_NotifyIconW`) & Sleep Guard (`SetThreadExecutionState`).
-          - **Personal AI Cloud Gateway & Cloud GPU SSH Tunnel**: Constant-time API key auth, RPM/auth-fail limiters, Cloudflare Quick/Token tunnel manager, QR phone pairing, and SSH ED25519 Cloud GPU workstation routing.
-          - **Full Feature Parity**: Hardware Advisor, 1-Click `llama.cpp` + CUDA (`cudart`) Dependency Doctor, Resumable multi-part Hugging Face downloader, `--fit on` Auto-Fit + 1M context slider, and Persistent Preset Overrides.
+          - **Clean Hugging Face Model Discovery**: Automatically filters non-LLM diffusion/video pipelines, hides calibration/metadata files (`imatrix_unsloth.gguf`, adapters), fixes `Q8_0_Old` quant parsing, and separates speculative draft models (`dspark-*`, `MTP`, `EAGLE3`, `DFlash`) into an optional **Speculative Draft Booster** bar instead of showing tiny draft files as standalone base models.
+          - **Honest Hardware Fit & Practical Default Picks**: Accounts for vision projector (`mmproj`) size plus KV/compute headroom (`1.14×` / min `1.4 GB`) when labeling `Full GPU` vs `GPU + RAM`, updates fit pills live when toggling Vision Projector, highlights practical **★ Best for your PC** quants (`Q4_K_M` / `UD-Q4_K_XL` / `MXFP4_MOE`), and tucks 1-bit / ultra-compressed quants under a collapsible section with clear quality warnings.
+          - **Hardware- & Weight-Aware Auto-Optimizer (`--moe-cache-mib`, `-ncmoe`, `--fit`, `--spec-draft-model`)**: Probes your installed `llama-server` capabilities (`--help`) and GGUF metadata (experts, layers, block counts) to generate maximum-speed flags across Unified Memory (RTX/DGX Spark, Apple Silicon, Snapdragon X), Discrete Full GPU, MoE Hybrid, Dense Hybrid, and CPU-only setups—with one-click **⚡ Auto-Optimize** explanation cards in Tuning & Flags.
+          - **4-Way Parallel HTTP Range Downloader**: Resumable multi-connection Range chunking with `.part.chunks` state + 2 MiB buffered I/O for full-speed multi-gigabyte model downloads.
+          - **Safer Pre-Launch & Crash Diagnostics**: Prevents accidentally launching `mmproj` or `imatrix` GGUFs as base models and surfaces clear recovery guidance on projector mismatches or incomplete downloads.
           EOF
           )
           if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then

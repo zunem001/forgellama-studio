@@ -10,6 +10,7 @@ mod engine;
 mod gateway;
 mod hf;
 mod models;
+mod optimizer;
 mod platform;
 mod qrcode;
 mod server;
@@ -167,11 +168,44 @@ async fn bind_listener(requested_port: u16) -> Result<(TcpListener, u16), String
 
 fn run_self_test(data_dir: &str) -> i32 {
     let resolved = config::resolve_data_dir(data_dir);
-    let specs = platform::base_system_specs();
+    let mut specs = platform::base_system_specs();
+    if let Some(nv) = telemetry::nvml::NvmlClient::try_init().and_then(|c| c.poll()) {
+        if !nv.gpu_name.is_empty() && specs.gpu_backend != "metal" {
+            specs.gpu_backend = "cuda".to_string();
+            specs.gpu_name = nv.gpu_name;
+            specs.has_gpu = true;
+            if nv.vram_total_mib > 0 {
+                specs.vram_total_mib = nv.vram_total_mib;
+            }
+            if nv.vram_used_mib > 0 {
+                specs.vram_used_mib = nv.vram_used_mib;
+            }
+            if nv.unified_memory {
+                specs.unified_memory = true;
+            }
+            if !nv.driver_ver.is_empty() {
+                specs.gpu_driver = nv.driver_ver;
+            }
+            if !nv.cuda_max_ver.is_empty() {
+                specs.cuda_max_ver = nv.cuda_max_ver;
+            }
+        }
+    }
     let cfg = config::load(&resolved);
-    let presets = models::build_presets(&cfg);
+    let eng = engine::Installer::new();
+    let caps = eng.probe_capabilities(&cfg.llama_server);
+    let presets = models::build_presets(&cfg, &specs, &caps);
     let disk = platform::get_disk_space(&cfg.model_dir);
     let adv = advisor::evaluate(&specs, disk.disk_free_gb, &[]);
+
+    let gpu_line = if specs.vram_total_mib > 0 {
+        format!(
+            "  GPU Backend  : {} ({}, {} MiB)",
+            specs.gpu_backend, specs.gpu_name, specs.vram_total_mib
+        )
+    } else {
+        format!("  GPU Backend  : {} ({})", specs.gpu_backend, specs.gpu_name)
+    };
 
     let lines = [
         format!("ForgeLlama Studio v{} self-test", APP_VERSION),
@@ -184,7 +218,7 @@ fn run_self_test(data_dir: &str) -> i32 {
         format!("  Data Dir     : {}", resolved),
         format!("  CPU          : {} ({} cores)", specs.cpu_name, specs.cpu_cores),
         format!("  RAM          : {:.1} GB", specs.ram_total_gb),
-        format!("  GPU Backend  : {} ({})", specs.gpu_backend, specs.gpu_name),
+        gpu_line,
         format!(
             "  Engine Found : {} ({})",
             config::file_exists(&cfg.llama_server),

@@ -178,11 +178,72 @@ pub struct GhAsset {
     pub browser_download_url: String,
 }
 
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EngineCapabilities {
+    pub supports_fit: bool,
+    pub supports_fit_target: bool,
+    pub supports_ncmoe: bool,
+    pub supports_moe_cache: bool,
+    pub supports_load_mode: bool,
+    pub supports_lazy_mode: bool,
+    pub supports_spec_type: bool,
+    pub supports_kv_unified: bool,
+    pub supports_prio: bool,
+    pub supports_op_offload: bool,
+    pub supports_repack: bool,
+    pub probed: bool,
+}
+
+impl EngineCapabilities {
+    pub fn safe_fallback() -> Self {
+        Self {
+            supports_fit: true,
+            supports_fit_target: false,
+            supports_ncmoe: true,
+            supports_moe_cache: false,
+            supports_load_mode: false,
+            supports_lazy_mode: false,
+            supports_spec_type: false,
+            supports_kv_unified: false,
+            supports_prio: false,
+            supports_op_offload: false,
+            supports_repack: false,
+            probed: false,
+        }
+    }
+}
+
+pub fn parse_help_capabilities(help_text: &str) -> EngineCapabilities {
+    let low = help_text.to_ascii_lowercase();
+    EngineCapabilities {
+        supports_fit: low.contains("--fit ") || low.contains("--fit\t") || low.contains("--fit["),
+        supports_fit_target: low.contains("--fit-target"),
+        supports_ncmoe: low.contains("--n-cpu-moe") || low.contains("-ncmoe"),
+        supports_moe_cache: low.contains("--moe-cache-mib"),
+        supports_load_mode: low.contains("--load-mode"),
+        supports_lazy_mode: low.contains("--lazy-mode"),
+        supports_spec_type: low.contains("--spec-type") && low.contains("--spec-draft-model"),
+        supports_kv_unified: low.contains("--kv-unified"),
+        supports_prio: low.contains("--prio "),
+        supports_op_offload: low.contains("--op-offload"),
+        supports_repack: low.contains("--repack"),
+        probed: true,
+    }
+}
+
 #[derive(Clone)]
 struct VersionCacheEntry {
     mod_nanos: i128,
     size: u64,
     output: String,
+}
+
+#[derive(Clone)]
+struct CapsCacheEntry {
+    mod_nanos: i128,
+    size: u64,
+    caps: EngineCapabilities,
 }
 
 #[derive(Clone)]
@@ -220,6 +281,7 @@ pub struct Installer {
     state: RwLock<InstallState>,
     rel_cache: Mutex<RelCache>,
     ver_cache: Mutex<HashMap<String, VersionCacheEntry>>,
+    caps_cache: Mutex<HashMap<String, CapsCacheEntry>>,
     doc_cache: Mutex<Option<DoctorCacheEntry>>,
     client: reqwest::Client,
 }
@@ -1082,6 +1144,7 @@ impl Installer {
                 fetching: false,
             }),
             ver_cache: Mutex::new(HashMap::new()),
+            caps_cache: Mutex::new(HashMap::new()),
             doc_cache: Mutex::new(None),
             client: reqwest::Client::builder()
                 .timeout(Duration::from_secs(600))
@@ -1129,6 +1192,58 @@ impl Installer {
             );
         }
         res
+    }
+
+    pub fn probe_capabilities(&self, bin_path: &str) -> EngineCapabilities {
+        let Ok(st) = fs::metadata(bin_path) else {
+            return EngineCapabilities::safe_fallback();
+        };
+        if st.is_dir() {
+            return EngineCapabilities::safe_fallback();
+        }
+        let mod_nanos = st
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_nanos() as i128)
+            .unwrap_or(0);
+        let size = st.len();
+        {
+            let cache = self.caps_cache.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(ent) = cache.get(bin_path) {
+                if ent.mod_nanos == mod_nanos && ent.size == size {
+                    return ent.caps.clone();
+                }
+            }
+        }
+        let mut cmd = Command::new(bin_path);
+        cmd.arg("--help");
+        hide_std_command(&mut cmd);
+        let caps = match cmd.output() {
+            Ok(out) => {
+                let mut combined = String::from_utf8_lossy(&out.stdout).into_owned();
+                if !out.stderr.is_empty() {
+                    combined.push('\n');
+                    combined.push_str(&String::from_utf8_lossy(&out.stderr));
+                }
+                if combined.trim().is_empty() {
+                    EngineCapabilities::safe_fallback()
+                } else {
+                    parse_help_capabilities(&combined)
+                }
+            }
+            Err(_) => EngineCapabilities::safe_fallback(),
+        };
+        let mut cache = self.caps_cache.lock().unwrap_or_else(|e| e.into_inner());
+        cache.insert(
+            bin_path.to_string(),
+            CapsCacheEntry {
+                mod_nanos,
+                size,
+                caps: caps.clone(),
+            },
+        );
+        caps
     }
 
     fn inspect_cached(&self, bin_path: &str, specs: &SystemSpecs, bypass_cache: bool) -> DoctorReport {
@@ -2242,5 +2357,35 @@ mod tests {
         write_engine_manifest(dir.path().to_str().unwrap(), "win-cuda-12.4-x64", "b13034");
         let doc2 = inspect_directory(bin.to_str().unwrap(), &specs, fake_ver);
         assert_eq!(doc2.installed_variant, "win-cuda-12.4-x64");
+    }
+
+    #[test]
+    fn test_parse_help_capabilities() {
+        let help = "
+  --fit [on|off]
+  --fit-target MiB
+  -ncmoe, --n-cpu-moe N
+  --moe-cache-mib N
+  --load-mode MODE
+  --lazy-mode MODE
+  --spec-draft-model FNAME
+  --spec-type TYPE
+  --kv-unified
+  --prio N
+  --op-offload
+  --repack
+";
+        let caps = parse_help_capabilities(help);
+        assert!(caps.probed);
+        assert!(caps.supports_fit && caps.supports_fit_target);
+        assert!(caps.supports_ncmoe && caps.supports_moe_cache);
+        assert!(caps.supports_load_mode && caps.supports_lazy_mode);
+        assert!(caps.supports_spec_type && caps.supports_kv_unified);
+        assert!(caps.supports_prio && caps.supports_op_offload && caps.supports_repack);
+
+        let minimal = parse_help_capabilities("-ngl, --n-gpu-layers N\n--fit [on|off]");
+        assert!(minimal.supports_fit);
+        assert!(!minimal.supports_moe_cache);
+        assert!(!minimal.supports_spec_type);
     }
 }

@@ -14,8 +14,8 @@ fn main() {
             res.set("ProductName", "ForgeLlama Studio");
             res.set("FileDescription", "ForgeLlama Studio — Native Local LLM Workstation");
             res.set("LegalCopyright", "ForgeLlama Studio");
-            res.set("FileVersion", "2.0.0.0");
-            res.set("ProductVersion", "2.0.0.0");
+            res.set("FileVersion", "2.1.0.0");
+            res.set("ProductVersion", "2.1.0.0");
             if let Err(e) = res.compile() {
                 panic!("failed to compile Windows icon/version resources: {e}");
             }

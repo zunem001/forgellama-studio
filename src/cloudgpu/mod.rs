@@ -150,6 +150,7 @@ impl Manager {
             .map_err(|e| e.to_string())?
     }
 
+    #[allow(dead_code)]
     pub async fn set_profile(&self, mut p: Profile) -> Result<Snapshot, String> {
         normalize_profile(&mut p);
         validate_profile(&p, false)?;
