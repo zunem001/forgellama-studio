@@ -471,19 +471,34 @@ pub fn build_presets(cfg: &Config, specs: &SystemSpecs, caps: &EngineCapabilitie
     };
 
     let qwen_file = "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf";
-    let mm_file = "mmproj-F16.gguf";
     let gem_file = "Gemma-4-E4B-Uncensored-HauhauCS-Aggressive-Q6_K_P.gguf";
 
     let qwen_path = Path::new(dir).join(qwen_file);
-    let mm_path = Path::new(dir).join(mm_file);
+    let resolved_mm = {
+        let (m, _) = find_matching_mmproj(dir, "Qwen4-35B-A3B-UD-Q4_K_XL");
+        if !m.is_empty() {
+            m
+        } else if file_exists(Path::new(dir).join("mmproj-F16.gguf").to_str().unwrap_or("")) {
+            "mmproj-F16.gguf".to_string()
+        } else if file_exists(Path::new(dir).join("mmproj-BF16.gguf").to_str().unwrap_or("")) {
+            "mmproj-BF16.gguf".to_string()
+        } else {
+            String::new()
+        }
+    };
+    let mm_path = Path::new(dir).join(&resolved_mm);
     let gem_path = Path::new(dir).join(gem_file);
 
     let qwen_exists = file_exists(qwen_path.to_str().unwrap_or(""));
-    let mm_exists = file_exists(mm_path.to_str().unwrap_or(""));
+    let mm_exists = !resolved_mm.is_empty() && file_exists(mm_path.to_str().unwrap_or(""));
     let gem_exists = file_exists(gem_path.to_str().unwrap_or(""));
 
     let qwen_gb = model_disk_size_gb(dir, qwen_file);
-    let mm_gb = model_disk_size_gb(dir, mm_file);
+    let mm_gb = if mm_exists {
+        model_disk_size_gb(dir, &resolved_mm)
+    } else {
+        0.0
+    };
     let gem_gb = model_disk_size_gb(dir, gem_file);
 
     let mut list = Vec::new();
@@ -494,10 +509,19 @@ pub fn build_presets(cfg: &Config, specs: &SystemSpecs, caps: &EngineCapabilitie
         } else {
             1_048_576
         };
-        let q64 = set_port_in_flags(DEFAULT_QWEN4_64K, port);
+        let q64_base = set_port_in_flags(DEFAULT_QWEN4_64K, port);
+        let q_txt = q64_base.replacen(" --mmproj mmproj-F16.gguf", "", 1);
+        let q64 = if mm_exists {
+            q64_base.replacen(
+                "--mmproj mmproj-F16.gguf",
+                &format!("--mmproj \"{}\"", resolved_mm),
+                1,
+            )
+        } else {
+            q64_base
+        };
         let q32 = q64.replacen("-c 64000", "-c 32000", 1);
         let q1m = q64.replacen("-c 64000", &format!("-c {q_max_ctx}"), 1);
-        let q_txt = q64.replacen(" --mmproj mmproj-F16.gguf", "", 1);
         let tot_mm = if mm_exists {
             round2(qwen_gb + mm_gb)
         } else {
@@ -702,11 +726,44 @@ pub fn build_presets(cfg: &Config, specs: &SystemSpecs, caps: &EngineCapabilitie
         }
     }
 
+    let re_mm_flag = Regex::new(r#"(?i)--mmproj\s+(?:"([^"]+)"|'([^']+)'|(\S+))"#).unwrap();
     for p in &mut list {
         p.default_flags = p.flags.clone();
         if let Some(ov_raw) = cfg.preset_overrides.get(&p.id) {
             if !ov_raw.trim().is_empty() {
-                let ov = set_port_in_flags(ov_raw.trim(), port);
+                let mut ov = set_port_in_flags(ov_raw.trim(), port);
+                if !dir.is_empty() {
+                    if let Some(caps) = re_mm_flag.captures(&ov) {
+                        let cur_mm = caps
+                            .get(1)
+                            .or_else(|| caps.get(2))
+                            .or_else(|| caps.get(3))
+                            .map(|m| m.as_str())
+                            .unwrap_or("");
+                        let cur_exists = !cur_mm.is_empty()
+                            && (Path::new(cur_mm).is_file() || Path::new(dir).join(cur_mm).is_file());
+                        if !cur_exists {
+                            let target_base = if !p.primary_file.is_empty() {
+                                p.primary_file.as_str()
+                            } else {
+                                p.name.as_str()
+                            };
+                            let (mut healed, _) = find_matching_mmproj(dir, target_base);
+                            if healed.is_empty() && p.id.starts_with("qwen4") {
+                                if Path::new(dir).join("mmproj-F16.gguf").is_file() {
+                                    healed = "mmproj-F16.gguf".to_string();
+                                } else if Path::new(dir).join("mmproj-BF16.gguf").is_file() {
+                                    healed = "mmproj-BF16.gguf".to_string();
+                                }
+                            }
+                            if !healed.is_empty() {
+                                ov = re_mm_flag
+                                    .replacen(&ov, 1, &format!("--mmproj \"{healed}\""))
+                                    .to_string();
+                            }
+                        }
+                    }
+                }
                 p.customized = normalize_flags(&ov) != normalize_flags(&p.default_flags);
                 if let c @ 1.. = parse_context_from_flags(&ov) {
                     p.context = c;
@@ -799,7 +856,59 @@ pub fn find_matching_mmproj(dir: &str, model_base: &str) -> (String, f64) {
             }
         }
     }
-    best.map(|(_, n, g)| (n, g)).unwrap_or_default()
+    if best.is_some() {
+        return best.map(|(_, n, g)| (n, g)).unwrap_or_default();
+    }
+
+    // Fallback: if the folder contains exactly 1 runnable base model and a generic projector
+    // (`mmproj-F16.gguf`, `mmproj-BF16.gguf`, `mmproj-Q8_0.gguf`), pair the best generic projector.
+    let mut model_bases: HashSet<String> = HashSet::new();
+    let mut generic_best: Option<(i32, String, f64)> = None;
+    if let Ok(entries2) = fs::read_dir(dir) {
+        for e in entries2.flatten() {
+            if !e.file_type().map(|t| !t.is_dir()).unwrap_or(false) {
+                continue;
+            }
+            let fn_name = e.file_name().to_string_lossy().into_owned();
+            let low = fn_name.to_lowercase();
+            if !low.ends_with(".gguf") {
+                continue;
+            }
+            if matches!(low.as_str(), "mmproj-f16.gguf" | "mmproj-bf16.gguf" | "mmproj-q8_0.gguf") {
+                let score = match low.as_str() {
+                    "mmproj-f16.gguf" => 3,
+                    "mmproj-bf16.gguf" => 2,
+                    _ => 1,
+                };
+                let sz_gb = e
+                    .metadata()
+                    .map(|m| round2(m.len() as f64 / 1_073_741_824.0))
+                    .unwrap_or(0.5);
+                if generic_best.as_ref().map(|b| score > b.0).unwrap_or(true) {
+                    generic_best = Some((score, fn_name, sz_gb));
+                }
+                continue;
+            }
+            if detect_draft_spec_type(&fn_name).is_some()
+                || is_auxiliary_gguf_name(&fn_name)
+                || low.starts_with("mmproj")
+                || low.contains("-mmproj")
+                || low.contains("_mmproj")
+            {
+                continue;
+            }
+            let base = if let Some(caps) = re_shard().captures(&fn_name) {
+                caps.get(1).unwrap().as_str().to_lowercase()
+            } else {
+                low.strip_suffix(".gguf").unwrap_or(&low).to_string()
+            };
+            model_bases.insert(base);
+        }
+    }
+    if model_bases.len() == 1 {
+        return generic_best.map(|(_, n, g)| (n, g)).unwrap_or_default();
+    }
+    (String::new(), 0.0)
 }
 
 pub fn find_matching_draft(dir: &str, model_base: &str) -> Option<(String, String, f64)> {
@@ -1017,5 +1126,56 @@ mod tests {
         fs::write(td.path().join("mmproj-F16-gemma-4-e4b-it.gguf"), b"GGUF").unwrap();
         let (matched, _) = find_matching_mmproj(d, "gemma-4-E4B-it-Q4_K_M");
         assert_eq!(matched, "mmproj-F16-gemma-4-e4b-it.gguf");
+    }
+
+    #[test]
+    fn test_qwen4_builtin_presets_detect_scoped_mmproj() {
+        let td = tempdir().unwrap();
+        let dir = td.path().to_str().unwrap().to_string();
+        fs::write(
+            td.path().join("Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"),
+            b"GGUF12345678",
+        )
+        .unwrap();
+        fs::write(
+            td.path().join("Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf"),
+            b"GGUF12345678",
+        )
+        .unwrap();
+        fs::write(td.path().join("mmproj-F16-qwen4-35b-a3b.gguf"), b"GGUF12345678").unwrap();
+
+        let specs = SystemSpecs::default();
+        let caps = EngineCapabilities::safe_fallback();
+        let mut cfg = Config {
+            model_dir: dir,
+            server_port: 9931,
+            ..Default::default()
+        };
+        let presets = build_presets(&cfg, &specs, &caps);
+        for id in ["qwen4-64k", "qwen4-1m", "qwen4-32k"] {
+            let p = presets.iter().find(|x| x.id == id).unwrap();
+            assert!(p.available, "preset {id} should be available");
+            assert!(p.vision, "preset {id} should have vision");
+            assert!(
+                p.flags.contains("--mmproj \"mmproj-F16-qwen4-35b-a3b.gguf\""),
+                "preset {id} flags missing scoped mmproj: {}",
+                p.flags
+            );
+        }
+        let text_only = presets.iter().find(|x| x.id == "qwen4-text").unwrap();
+        assert!(!text_only.vision);
+        assert!(!text_only.flags.contains("--mmproj"));
+
+        // Stale override pointing to missing mmproj-F16.gguf self-heals to scoped mmproj
+        cfg.preset_overrides.insert(
+            "qwen4-64k".to_string(),
+            "-m Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf --mmproj mmproj-F16.gguf --port 9931 -c 64000"
+                .to_string(),
+        );
+        let healed_presets = build_presets(&cfg, &specs, &caps);
+        let p_healed = healed_presets.iter().find(|x| x.id == "qwen4-64k").unwrap();
+        assert!(p_healed
+            .flags
+            .contains("--mmproj \"mmproj-F16-qwen4-35b-a3b.gguf\""));
     }
 }

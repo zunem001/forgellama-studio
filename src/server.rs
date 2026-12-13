@@ -23,7 +23,7 @@ use std::time::Duration;
 use tokio::sync::{broadcast, Mutex, RwLock};
 use tower_http::compression::CompressionLayer;
 
-pub const APP_VERSION: &str = "2.1.0";
+pub const APP_VERSION: &str = "2.1.1";
 
 pub struct App {
     pub data_dir: String,
@@ -1281,13 +1281,23 @@ async fn handle_optimize_flags(
 
     let raw_mmproj = if req.mmproj_path.trim() == "__none__" {
         String::new()
-    } else if !req.mmproj_path.trim().is_empty() {
-        req.mmproj_path.trim().trim_matches('"').to_string()
     } else {
-        let ext_mm = extract_flag_val(&tokens, &["--mmproj"]);
-        if !ext_mm.is_empty() {
-            ext_mm
-        } else if req.flags.trim().is_empty() && !cfg.model_dir.trim().is_empty() {
+        let candidate = if !req.mmproj_path.trim().is_empty() {
+            req.mmproj_path.trim().trim_matches('"').to_string()
+        } else {
+            extract_flag_val(&tokens, &["--mmproj"])
+        };
+        let cand_exists = !candidate.is_empty() && {
+            let p = if Path::new(&candidate).is_absolute() || cfg.model_dir.trim().is_empty() {
+                Path::new(&candidate).to_path_buf()
+            } else {
+                Path::new(&cfg.model_dir).join(&candidate)
+            };
+            p.is_file()
+        };
+        if cand_exists {
+            candidate
+        } else if req.preset_id.trim() != "qwen4-text" && !cfg.model_dir.trim().is_empty() {
             models::find_matching_mmproj(&cfg.model_dir, &model_base).0
         } else {
             String::new()

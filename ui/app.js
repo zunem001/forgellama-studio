@@ -51,6 +51,8 @@
     autoWakeTried: false,
     lastLogMod: 0,
     lastLogSize: -1,
+    mmprojExplicitOff: false,
+    chatImages: [],
     chatPinnedToBottom: true,
     cmdOpen: false,
     cmdIndex: 0,
@@ -1268,6 +1270,7 @@
       });
       if (state.activeView === "local") renderLocalModels();
       if ($("cfgFlags") && $("cfgFlags").value) syncControlsFromFlags($("cfgFlags").value);
+      else populateAuxiliarySelectors("", "");
       if (state.status) updateReadinessCard(state.status, state.status.status || "stopped");
       renderChatWorkspace();
     } catch {}
@@ -1789,6 +1792,69 @@
   /* ---------- Presets, Smart Profiles & Two-Way Flag Studio ---------- */
   function readFlagVal(flags, regex) { const m = flags.match(regex); return m ? m[1] : ""; }
 
+  function readQuotedFlagVal(flags, flagPattern) {
+    const re = new RegExp(`(?:^|\\s)${flagPattern}\\s+(?:"([^"]+)"|'([^']+)'|(\\S+))`);
+    const m = String(flags || "").match(re);
+    return m ? (m[1] || m[2] || m[3] || "") : "";
+  }
+
+  function inferDraftSpecType(fileName) {
+    const low = String(fileName || "").toLowerCase();
+    if (low.includes("mtp")) return "draft-mtp";
+    if (low.includes("dspark")) return "draft-dspark";
+    if (low.includes("eagle3")) return "draft-eagle3";
+    if (low.includes("dflash")) return "draft-dflash";
+    return "draft";
+  }
+
+  function populateAuxiliarySelectors(curMmproj, curDraft) {
+    const selMm = $("tuneMmproj");
+    if (selMm) {
+      const mmVal = String(curMmproj || "").trim();
+      selMm.replaceChildren();
+      selMm.add(new Option("Off (Text Only)", ""));
+      const mms = state.localModels.filter((m) => m.kind === "mmproj");
+      mms.forEach((m) => {
+        const lbl = `${m.id} (${Number(m.sizeGB || 0).toFixed(2)} GB)`;
+        selMm.add(new Option(lbl, m.id));
+      });
+      if (mmVal && !mms.some((m) => m.id.toLowerCase() === mmVal.toLowerCase())) {
+        selMm.add(new Option(`${mmVal} (missing)`, mmVal));
+      } else if (mmVal) {
+        const hit = mms.find((m) => m.id.toLowerCase() === mmVal.toLowerCase());
+        if (hit) selMm.value = hit.id;
+      }
+      if (mmVal && (!selMm.value || selMm.value.toLowerCase() !== mmVal.toLowerCase())) {
+        selMm.value = mmVal;
+      } else if (!mmVal) {
+        selMm.value = "";
+      }
+    }
+
+    const selDr = $("tuneDraft");
+    if (selDr) {
+      const drVal = String(curDraft || "").trim();
+      selDr.replaceChildren();
+      selDr.add(new Option("Off", ""));
+      const drs = state.localModels.filter((m) => m.kind === "draft");
+      drs.forEach((m) => {
+        const lbl = `${m.id} (${Number(m.sizeGB || 0).toFixed(2)} GB)`;
+        selDr.add(new Option(lbl, m.id));
+      });
+      if (drVal && !drs.some((m) => m.id.toLowerCase() === drVal.toLowerCase())) {
+        selDr.add(new Option(`${drVal} (missing)`, drVal));
+      } else if (drVal) {
+        const hit = drs.find((m) => m.id.toLowerCase() === drVal.toLowerCase());
+        if (hit) selDr.value = hit.id;
+      }
+      if (drVal && (!selDr.value || selDr.value.toLowerCase() !== drVal.toLowerCase())) {
+        selDr.value = drVal;
+      } else if (!drVal) {
+        selDr.value = "";
+      }
+    }
+  }
+
   function upsertFlag(flags, pattern, replacement) {
     if (pattern.test(flags)) {
       return flags.replace(pattern, (m, prefix) => (replacement ? `${prefix}${replacement}` : "")).replace(/\s{2,}/g, " ").trim();
@@ -1982,6 +2048,8 @@
     const temp = readFlagVal(flags, /(?:^|\s)--temp\s+([0-9.]+)/);
     const topP = readFlagVal(flags, /(?:^|\s)--top-p\s+([0-9.]+)/);
     const topK = readFlagVal(flags, /(?:^|\s)--top-k\s+(\d+)/);
+    const mmproj = readQuotedFlagVal(flags, "--mmproj");
+    const draft = readQuotedFlagVal(flags, "(?:--spec-draft-model|-md)");
 
     if (document.activeElement !== $("tuneCtx")) $("tuneCtx").value = ctx;
     if (document.activeElement !== $("tunePort")) $("tunePort").value = port || "9931";
@@ -1993,6 +2061,7 @@
     if (document.activeElement !== $("tuneTemp")) $("tuneTemp").value = temp;
     if (document.activeElement !== $("tuneTopP")) $("tuneTopP").value = topP;
     if (document.activeElement !== $("tuneTopK")) $("tuneTopK").value = topK;
+    populateAuxiliarySelectors(mmproj, draft);
 
     renderContextChips(ctx);
     updateContextFootprint(parseInt(ctx, 10) || 0, kv);
@@ -2033,6 +2102,29 @@
     } else if (kind === "temp") f = upsertFlag(f, /(^|\s)--temp\s+[0-9.]+/, v ? `--temp ${v}` : "");
     else if (kind === "topP") f = upsertFlag(f, /(^|\s)--top-p\s+[0-9.]+/, v ? `--top-p ${v}` : "");
     else if (kind === "topK") f = upsertFlag(f, /(^|\s)--top-k\s+\d+/, v ? `--top-k ${v}` : "");
+    else if (kind === "mmproj") {
+      f = f.replace(/(^|\s)--mmproj\s+(?:"[^"]+"|'[^']+'|\S+)/g, "").replace(/\s{2,}/g, " ").trim();
+      state.mmprojExplicitOff = !v;
+      if (v) {
+        const mRe = /((?:^|\s)(?:-m|--model)\s+(?:"[^"]+"|'[^']+'|\S+))/;
+        if (mRe.test(f)) {
+          f = f.replace(mRe, `$1 --mmproj "${v}"`);
+        } else {
+          f = `--mmproj "${v}" ${f}`.trim();
+        }
+      }
+    } else if (kind === "draft") {
+      f = f
+        .replace(/(^|\s)(?:--spec-draft-model|-md)\s+(?:"[^"]+"|'[^']+'|\S+)/g, "")
+        .replace(/(^|\s)--spec-type\s+\S+/g, "")
+        .replace(/(^|\s)--spec-draft-ngl\s+\S+/g, "")
+        .replace(/\s{2,}/g, " ")
+        .trim();
+      if (v) {
+        const st = inferDraftSpecType(v);
+        f = `${f} --spec-draft-model "${v}" --spec-type ${st} --spec-draft-ngl 99`.trim();
+      }
+    }
     $("cfgFlags").value = f;
     syncControlsFromFlags(f);
     markConfigDirty(true);
@@ -2075,6 +2167,14 @@
         flags: f,
         profile: profile || "auto",
       };
+      const selMm = $("tuneMmproj") ? $("tuneMmproj").value.trim() : "";
+      if (selMm) {
+        payload.mmprojPath = selMm;
+      } else if (state.selectedPresetId === "qwen4-text" || state.mmprojExplicitOff) {
+        payload.mmprojPath = "__none__";
+      }
+      const selDr = $("tuneDraft") ? $("tuneDraft").value.trim() : "";
+      if (selDr) payload.draftPath = selDr;
       if (profile === "maxctx" && meta.maxContext > 0) {
         payload.targetContext = meta.maxContext;
       }
@@ -2264,6 +2364,7 @@
       state.presets = toArr(j.presets);
       if (!(opts && opts.preserveDirty && state.configDirty)) {
         state.selectedPresetId = j.activePreset || (state.presets[0] && state.presets[0].id) || "";
+        state.mmprojExplicitOff = false;
         $("cfgExe").value = j.llamaServer || "";
         $("cfgDir").value = j.modelDir || "";
         $("cfgFlags").value = j.flags || "";
@@ -2330,6 +2431,7 @@
           return;
         }
         state.selectedPresetId = p.id;
+        state.mmprojExplicitOff = false;
         $("cfgFlags").value = p.flags;
         syncControlsFromFlags(p.flags);
         renderPresetCards();
@@ -2408,6 +2510,7 @@
       renderPresetCards();
       renderPresetDropdown();
       markConfigDirty(false);
+      state.mmprojExplicitOff = false;
       hideOptSummary();
       await pollStatus();
       toast("Restored factory default flags for this preset");
@@ -2627,12 +2730,15 @@
     picker.classList.toggle("remote", !!cloud);
     $("btnChat").classList.toggle("hidden", !ready);
     $("chatStarters").classList.toggle("hidden", !ready);
+    const visionActive = ready && !!(s.modalities && s.modalities.vision);
+    if ($("btnBenchAttach")) $("btnBenchAttach").classList.toggle("hidden", !visionActive);
     const hasChat = $("chatMessages").childElementCount > 0;
     const differentBackend = hasChat && state.chatBackend !== chatBackend();
     $("btnBenchClear").classList.toggle("hidden", !hasChat);
     $("btnBenchClear").toggleAttribute("disabled", !hasChat);
+    const hasInput = !!($("benchPrompt").value.trim() || state.chatImages.length > 0);
     $("btnBenchSend").toggleAttribute("disabled", !state.benchRunning &&
-      (!ready || differentBackend || !$("benchPrompt").value.trim()));
+      (!ready || differentBackend || !hasInput));
     setAttr($("benchPrompt"), "placeholder", differentBackend ? "Start a new chat for this backend…" : "Write a message…");
     if (hasChat) return;
 
@@ -2690,16 +2796,74 @@
     return true;
   }
 
+  function renderChatAttachStrip() {
+    const strip = $("chatAttachStrip");
+    if (!strip) return;
+    if (!state.chatImages.length) {
+      strip.classList.add("hidden");
+      strip.innerHTML = "";
+      return;
+    }
+    strip.innerHTML = state.chatImages
+      .map(
+        (url, idx) => `
+          <div class="chat-attach-thumb">
+            <img src="${url}" alt="Attached image ${idx + 1}">
+            <button type="button" class="chat-attach-remove" data-rm-img="${idx}" title="Remove image">&times;</button>
+          </div>
+        `
+      )
+      .join("");
+    strip.classList.remove("hidden");
+    strip.querySelectorAll("[data-rm-img]").forEach((btn) => {
+      btn.onclick = () => {
+        const idx = parseInt(btn.dataset.rmImg, 10);
+        if (!Number.isNaN(idx)) {
+          state.chatImages.splice(idx, 1);
+          renderChatAttachStrip();
+          renderChatWorkspace();
+        }
+      };
+    });
+  }
+
+  function addChatImageFiles(fileList) {
+    const files = Array.from(fileList || []).filter((f) => f.type && f.type.startsWith("image/"));
+    if (!files.length) return;
+    const slots = Math.max(0, 4 - state.chatImages.length);
+    if (slots === 0) {
+      toast("Maximum 4 images per message");
+      return;
+    }
+    files.slice(0, slots).forEach((file) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        if (typeof reader.result === "string") {
+          state.chatImages.push(reader.result);
+          renderChatAttachStrip();
+          renderChatWorkspace();
+        }
+      };
+      reader.readAsDataURL(file);
+    });
+  }
+
   async function runBenchPrompt(promptText, opts) {
     const options = opts || {};
     const s = state.status || {};
     if (state.benchRunning || !canSendChat()) return;
     const cloud = state.cloudGPU?.active ? state.cloudGPU : null;
-    const prompt = (promptText || "").trim();
+    const attachedImgs = !options.reuseLastUser
+      ? state.chatImages.slice()
+      : Array.isArray(options.images) ? options.images : [];
+    const rawPrompt = (promptText || "").trim();
+    const prompt = rawPrompt || (attachedImgs.length > 0 ? "Describe this image." : "");
     if (!prompt) return;
     if (!options.reuseLastUser) {
       $("benchPrompt").value = "";
       autoSizeComposer();
+      state.chatImages = [];
+      renderChatAttachStrip();
     }
 
     const port = s.port || 9931;
@@ -2721,7 +2885,10 @@
     if (!options.reuseLastUser) {
       const userRow = document.createElement("div");
       userRow.className = "msg-row user";
-      userRow.innerHTML = `<div class="msg-bubble"><div class="msg-body">${escHtml(prompt)}</div></div>`;
+      const imgHtml = attachedImgs.length
+        ? `<div class="msg-images">${attachedImgs.map((u) => `<img src="${u}" alt="Attached image">`).join("")}</div>`
+        : "";
+      userRow.innerHTML = `<div class="msg-bubble">${imgHtml}<div class="msg-body">${escHtml(prompt)}</div></div>`;
       msgWrap.appendChild(userRow);
     }
 
@@ -2778,7 +2945,13 @@
 
     const reqMessages = [];
     if (sysText) reqMessages.push({ role: "system", content: sysText });
-    reqMessages.push(...state.chatMessages, { role: "user", content: prompt });
+    const userMsgContent = attachedImgs.length > 0
+      ? [
+          ...attachedImgs.map((url) => ({ type: "image_url", image_url: { url } })),
+          { type: "text", text: prompt },
+        ]
+      : prompt;
+    reqMessages.push(...state.chatMessages, { role: "user", content: userMsgContent });
 
     const controller = new AbortController();
     state.benchAbort = controller;
@@ -2863,7 +3036,7 @@
       if (state.benchRunning || !canSendChat()) return;
       state.chatMessages.length = historyLength;
       asstRow.remove();
-      runBenchPrompt(prompt, { reuseLastUser: true, ...overrides });
+      runBenchPrompt(prompt, { reuseLastUser: true, images: attachedImgs, ...overrides });
     }
 
     try {
@@ -2996,7 +3169,7 @@
       renderer.finish();
       if (asstRow.isConnected) {
         if (answerBuf.trim()) {
-          state.chatMessages.push({ role: "user", content: prompt }, { role: "assistant", content: answerBuf });
+          state.chatMessages.push({ role: "user", content: userMsgContent }, { role: "assistant", content: answerBuf });
         }
         const copyAnswer = !!answerBuf.trim();
         copyMsgBtn.disabled = !copyAnswer && !thinkBuf.trim();
@@ -3664,6 +3837,7 @@ curl ${origin}/v1/messages \\
     const preset = state.presets.find((p) => p.id === id);
     if (!preset) return;
     state.selectedPresetId = id;
+    state.mmprojExplicitOff = false;
     $("cfgFlags").value = preset.flags;
     syncControlsFromFlags(preset.flags);
     renderPresetCards();
@@ -3765,6 +3939,24 @@ curl ${origin}/v1/messages \\
       runBenchPrompt($("benchPrompt").value);
     }
   });
+  if ($("btnBenchAttach") && $("benchImgInput")) {
+    $("btnBenchAttach").onclick = () => $("benchImgInput").click();
+    $("benchImgInput").onchange = (e) => {
+      if (e.target.files) addChatImageFiles(e.target.files);
+      e.target.value = "";
+    };
+  }
+  $("benchPrompt").addEventListener("paste", (e) => {
+    if (!(state.status && state.status.modalities && state.status.modalities.vision)) return;
+    const files = [];
+    for (const item of Array.from((e.clipboardData && e.clipboardData.items) || [])) {
+      if (item.kind === "file" && item.type.startsWith("image/")) {
+        const f = item.getAsFile();
+        if (f) files.push(f);
+      }
+    }
+    if (files.length) addChatImageFiles(files);
+  });
   $("chatStream").addEventListener("scroll", () => {
     const box = $("chatStream");
     const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 36;
@@ -3791,6 +3983,8 @@ curl ${origin}/v1/messages \\
   $("btnBenchClear").onclick = () => {
     if (state.benchAbort) state.benchAbort.abort();
     state.chatMessages = [];
+    state.chatImages = [];
+    renderChatAttachStrip();
     state.chatBackend = "";
     $("chatMessages").innerHTML = "";
     $("chatMessages").classList.add("hidden");
@@ -3948,6 +4142,8 @@ curl ${origin}/v1/messages \\
   $("tuneTemp").oninput = (e) => applyTunerChange("temp", e.target.value);
   $("tuneTopP").oninput = (e) => applyTunerChange("topP", e.target.value);
   $("tuneTopK").oninput = (e) => applyTunerChange("topK", e.target.value);
+  if ($("tuneMmproj")) $("tuneMmproj").onchange = (e) => applyTunerChange("mmproj", e.target.value);
+  if ($("tuneDraft")) $("tuneDraft").onchange = (e) => applyTunerChange("draft", e.target.value);
   $("cfgFlags").oninput = () => { syncControlsFromFlags($("cfgFlags").value); markConfigDirty(true); };
   $("cfgExe").oninput = () => markConfigDirty(true);
   $("cfgDir").oninput = () => markConfigDirty(true);
