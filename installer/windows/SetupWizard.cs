@@ -53,7 +53,7 @@ namespace ForgeLlamaSetup {
 
     static class InstallerCore {
         public const string AppName = "ForgeLlama Studio";
-        public const string Version = "1.7.0";
+        public const string Version = "2.0.0";
 #if ARM64_BUILD
         public const string ArchLabel = "Windows ARM64";
 #else
@@ -141,26 +141,48 @@ namespace ForgeLlamaSetup {
             return "";
         }
 
-        public static void StopRunningStudioInstances() {
-            int[] ports = new int[] { 18765, 18766, 18767, 27121, 27122 };
-            foreach (int port in ports) {
-                try {
-                    HttpWebRequest req = (HttpWebRequest)WebRequest.Create("http://127.0.0.1:" + port + "/api/exit");
-                    req.Method = "POST";
-                    req.Timeout = 500;
-                    req.ReadWriteTimeout = 500;
-                    req.ContentLength = 0;
-                    using (WebResponse resp = req.GetResponse()) { }
-                } catch { }
+        public static void StopRunningStudioInstances(string targetInstallDir) {
+            bool isolated = Environment.GetEnvironmentVariable("FORGE_SETUP_ISOLATED") == "1";
+            if (isolated) return;
+            string normTarget = "";
+            try {
+                if (!string.IsNullOrEmpty(targetInstallDir)) {
+                    normTarget = Path.GetFullPath(targetInstallDir).TrimEnd('\\') + "\\";
+                }
+            } catch { }
+            string normDefault = "";
+            try {
+                normDefault = Path.GetFullPath(DefaultInstallDir()).TrimEnd('\\') + "\\";
+            } catch { }
+
+            if (string.IsNullOrEmpty(normTarget) || string.Equals(normTarget, normDefault, StringComparison.OrdinalIgnoreCase)) {
+                int[] ports = new int[] { 18765, 18766, 18767, 27121, 27122 };
+                foreach (int port in ports) {
+                    try {
+                        HttpWebRequest req = (HttpWebRequest)WebRequest.Create("http://127.0.0.1:" + port + "/api/exit");
+                        req.Method = "POST";
+                        req.Timeout = 500;
+                        req.ReadWriteTimeout = 500;
+                        req.ContentLength = 0;
+                        using (WebResponse resp = req.GetResponse()) { }
+                    } catch { }
+                }
+                Thread.Sleep(300);
             }
-            Thread.Sleep(300);
+
             try {
                 foreach (Process p in Process.GetProcessesByName("ForgeLlamaStudio")) {
                     try {
-                        if (!p.HasExited) {
-                            p.Kill();
-                            p.WaitForExit(3000);
+                        if (p.HasExited) continue;
+                        if (!string.IsNullOrEmpty(normTarget)) {
+                            string procPath = "";
+                            try { procPath = Path.GetFullPath(p.MainModule.FileName); } catch { }
+                            if (!string.IsNullOrEmpty(procPath) && !procPath.StartsWith(normTarget, StringComparison.OrdinalIgnoreCase)) {
+                                continue;
+                            }
                         }
+                        p.Kill();
+                        p.WaitForExit(3000);
                     } catch { }
                 }
             } catch { }
@@ -183,7 +205,7 @@ namespace ForgeLlamaSetup {
             };
 
             report(5, "Closing previous ForgeLlama Studio UI instance...");
-            StopRunningStudioInstances();
+            StopRunningStudioInstances(installDir);
 
             report(10, "Preparing installation directory...");
             Directory.CreateDirectory(installDir);
@@ -238,47 +260,50 @@ namespace ForgeLlamaSetup {
             string uninstPath = Path.Combine(installDir, "Uninstall.exe");
             string icoPath = Path.Combine(installDir, "forgellama.ico");
 
-            report(84, "Creating shortcuts...");
-            if (desktopShortcut) {
-                string desk = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
-                CreateShortcut(Path.Combine(desk, AppName + ".lnk"), exePath, installDir, icoPath, AppName + " — Native Local LLM Workstation");
-            }
-            if (startMenuShortcut) {
-                string startProg = Environment.GetFolderPath(Environment.SpecialFolder.Programs);
-                string folder = Path.Combine(startProg, AppName);
-                Directory.CreateDirectory(folder);
-                CreateShortcut(Path.Combine(folder, AppName + ".lnk"), exePath, installDir, icoPath, AppName + " — Native Local LLM Workstation");
-                CreateShortcut(Path.Combine(folder, "Uninstall " + AppName + ".lnk"), uninstPath, installDir, icoPath, "Uninstall " + AppName);
-            }
-
-            report(92, "Registering in Windows Installed Apps & Wake Protocol...");
-            using (RegistryKey key = Registry.CurrentUser.CreateSubKey(RegKey)) {
-                if (key != null) {
-                    key.SetValue("DisplayName", AppName);
-                    key.SetValue("DisplayVersion", Version);
-                    key.SetValue("Publisher", "ForgeLlama Studio");
-                    key.SetValue("InstallLocation", installDir);
-                    key.SetValue("DisplayIcon", File.Exists(icoPath) ? icoPath : exePath);
-                    key.SetValue("UninstallString", "\"" + uninstPath + "\"");
-                    key.SetValue("NoModify", 1, RegistryValueKind.DWord);
-                    key.SetValue("NoRepair", 1, RegistryValueKind.DWord);
-                    key.SetValue("EstimatedSize", 14500, RegistryValueKind.DWord);
+            bool isolated = Environment.GetEnvironmentVariable("FORGE_SETUP_ISOLATED") == "1";
+            if (!isolated) {
+                report(84, "Creating shortcuts...");
+                if (desktopShortcut) {
+                    string desk = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
+                    CreateShortcut(Path.Combine(desk, AppName + ".lnk"), exePath, installDir, icoPath, AppName + " — Native Local LLM Workstation");
                 }
-            }
-            try {
-                using (RegistryKey pk = Registry.CurrentUser.CreateSubKey(ProtoKey)) {
-                    if (pk != null) {
-                        pk.SetValue("", "URL:ForgeLlama Studio Protocol");
-                        pk.SetValue("URL Protocol", "");
+                if (startMenuShortcut) {
+                    string startProg = Environment.GetFolderPath(Environment.SpecialFolder.Programs);
+                    string folder = Path.Combine(startProg, AppName);
+                    Directory.CreateDirectory(folder);
+                    CreateShortcut(Path.Combine(folder, AppName + ".lnk"), exePath, installDir, icoPath, AppName + " — Native Local LLM Workstation");
+                    CreateShortcut(Path.Combine(folder, "Uninstall " + AppName + ".lnk"), uninstPath, installDir, icoPath, "Uninstall " + AppName);
+                }
+
+                report(92, "Registering in Windows Installed Apps & Wake Protocol...");
+                using (RegistryKey key = Registry.CurrentUser.CreateSubKey(RegKey)) {
+                    if (key != null) {
+                        key.SetValue("DisplayName", AppName);
+                        key.SetValue("DisplayVersion", Version);
+                        key.SetValue("Publisher", "ForgeLlama Studio");
+                        key.SetValue("InstallLocation", installDir);
+                        key.SetValue("DisplayIcon", File.Exists(icoPath) ? icoPath : exePath);
+                        key.SetValue("UninstallString", "\"" + uninstPath + "\"");
+                        key.SetValue("NoModify", 1, RegistryValueKind.DWord);
+                        key.SetValue("NoRepair", 1, RegistryValueKind.DWord);
+                        key.SetValue("EstimatedSize", 14500, RegistryValueKind.DWord);
                     }
                 }
-                using (RegistryKey ik = Registry.CurrentUser.CreateSubKey(ProtoKey + @"\DefaultIcon")) {
-                    if (ik != null) ik.SetValue("", "\"" + exePath + "\",0");
-                }
-                using (RegistryKey ck = Registry.CurrentUser.CreateSubKey(ProtoKey + @"\shell\open\command")) {
-                    if (ck != null) ck.SetValue("", "\"" + exePath + "\" --background-wake \"%1\"");
-                }
-            } catch { }
+                try {
+                    using (RegistryKey pk = Registry.CurrentUser.CreateSubKey(ProtoKey)) {
+                        if (pk != null) {
+                            pk.SetValue("", "URL:ForgeLlama Studio Protocol");
+                            pk.SetValue("URL Protocol", "");
+                        }
+                    }
+                    using (RegistryKey ik = Registry.CurrentUser.CreateSubKey(ProtoKey + @"\DefaultIcon")) {
+                        if (ik != null) ik.SetValue("", "\"" + exePath + "\",0");
+                    }
+                    using (RegistryKey ck = Registry.CurrentUser.CreateSubKey(ProtoKey + @"\shell\open\command")) {
+                        if (ck != null) ck.SetValue("", "\"" + exePath + "\" --background-wake \"%1\"");
+                    }
+                } catch { }
+            }
 
             report(100, "Installation complete!");
 

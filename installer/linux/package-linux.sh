@@ -7,16 +7,20 @@ DIST="$ROOT/dist"
 mkdir -p "$DIST"
 
 cd "$ROOT"
-go run ./cmd/genassets
 
 LABEL="x64"
-if [ "$ARCH" = "arm64" ]; then LABEL="arm64"; fi
+TARGET="x86_64-unknown-linux-musl"
+if [ "$ARCH" = "arm64" ]; then
+  LABEL="arm64"
+  TARGET="aarch64-unknown-linux-gnu"
+fi
 
 STAGE="$DIST/forgellama-studio-linux-${LABEL}"
 rm -rf "$STAGE"
 mkdir -p "$STAGE"
 
-GOOS=linux GOARCH="$ARCH" CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "$STAGE/forgellama-studio" .
+cargo build --release --target "$TARGET"
+cp "target/$TARGET/release/ForgeLlamaStudio" "$STAGE/forgellama-studio"
 chmod +x "$STAGE/forgellama-studio"
 cp "$ROOT/ui/assets/forgellama.png" "$STAGE/forgellama.png"
 cp "$ROOT/installer/linux/install.sh" "$STAGE/install.sh"

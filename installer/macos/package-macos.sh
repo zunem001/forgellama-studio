@@ -2,16 +2,21 @@
 set -euo pipefail
 
 ARCH="${1:-arm64}"
-VERSION="${2:-1.7.0}"
+VERSION="${2:-2.0.0}"
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 DIST="$ROOT/dist"
 mkdir -p "$DIST"
 
-echo "=== Building ForgeLlama Studio for macOS ($ARCH) ==="
+echo "=== Building ForgeLlama Studio v$VERSION for macOS ($ARCH) ==="
 cd "$ROOT"
-go run ./cmd/genassets
 
-GOOS=darwin GOARCH="$ARCH" CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "$DIST/ForgeLlamaStudio-darwin-$ARCH" .
+TARGET="aarch64-apple-darwin"
+if [ "$ARCH" = "amd64" ] || [ "$ARCH" = "x86_64" ]; then
+  TARGET="x86_64-apple-darwin"
+fi
+
+cargo build --release --target "$TARGET"
+cp "target/$TARGET/release/ForgeLlamaStudio" "$DIST/ForgeLlamaStudio-darwin-$ARCH"
 
 APP_DIR="$DIST/ForgeLlama Studio.app"
 rm -rf "$APP_DIR"
