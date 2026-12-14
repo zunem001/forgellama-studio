@@ -2,7 +2,7 @@
 
 use crate::{
     advisor, assets, cloudgpu, config, engine, gateway, hf, models, optimizer, platform, qrcode,
-    telemetry, video,
+    telemetry, updater, video,
 };
 use axum::{
     body::Body,
@@ -25,7 +25,7 @@ use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio::sync::{broadcast, Mutex, RwLock};
 use tower_http::compression::CompressionLayer;
 
-pub const APP_VERSION: &str = "2.2.0";
+pub const APP_VERSION: &str = "2.3.0";
 
 pub struct App {
     pub data_dir: String,
@@ -34,6 +34,8 @@ pub struct App {
     pub icon_path: String,
     pub browser_profile_dir: String,
     pub listen_port: RwLock<u16>,
+    pub port_explicit: RwLock<bool>,
+    pub data_dir_explicit: RwLock<bool>,
     pub ui_url: RwLock<String>,
     pub config: RwLock<config::Config>,
     pub op_lock: Mutex<()>,
@@ -42,6 +44,7 @@ pub struct App {
     pub downloads: Arc<hf::DownloadManager>,
     pub engine: Arc<engine::Installer>,
     pub video: Arc<video::VideoManager>,
+    pub updater: Arc<updater::AppUpdater>,
     pub gateway: Arc<gateway::Manager>,
     pub cloud_gpu: Arc<cloudgpu::Manager>,
     pub sse_tx: broadcast::Sender<String>,
@@ -86,6 +89,7 @@ impl App {
         let downloads = hf::DownloadManager::new(cfg.hf_token.clone());
         let eng = Arc::new(engine::Installer::new());
         let vid = video::VideoManager::new();
+        let app_updater = updater::AppUpdater::new();
         let cloud_gpu = cloudgpu::Manager::new(&data_dir);
         let (sse_tx, _) = broadcast::channel(32);
 
@@ -160,6 +164,8 @@ impl App {
                 icon_path,
                 browser_profile_dir,
                 listen_port: RwLock::new(initial_port),
+                port_explicit: RwLock::new(false),
+                data_dir_explicit: RwLock::new(false),
                 ui_url: RwLock::new(String::new()),
                 config: RwLock::new(cfg),
                 op_lock: Mutex::new(()),
@@ -168,6 +174,7 @@ impl App {
                 downloads,
                 engine: eng,
                 video: vid,
+                updater: app_updater,
                 gateway: gw,
                 cloud_gpu,
                 sse_tx,
@@ -192,6 +199,12 @@ impl App {
         let a = Arc::clone(self);
         tokio::spawn(async move {
             a.broadcast_loop().await;
+        });
+
+        let a_upd = Arc::clone(self);
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(4)).await;
+            let _ = a_upd.updater.check_for_updates(false).await;
         });
     }
 
@@ -220,6 +233,7 @@ impl App {
         let mut rx_telem = self.telemetry.subscribe();
         let mut rx_cloud = self.cloud_gpu.subscribe();
         let mut rx_video = self.video.subscribe();
+        let mut rx_updater = self.updater.subscribe();
         let mut ticker = tokio::time::interval(Duration::from_millis(1200));
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
@@ -233,6 +247,9 @@ impl App {
                     self.emit_sse_if_subscribed().await;
                 }
                 _ = rx_video.recv() => {
+                    self.emit_sse_if_subscribed().await;
+                }
+                _ = rx_updater.recv() => {
                     self.emit_sse_if_subscribed().await;
                 }
                 _ = ticker.tick() => {
@@ -285,6 +302,7 @@ impl App {
         let gw = self.gateway.summary();
         let cloud = self.cloud_gpu.snapshot().await;
         let vid_summary = self.video.compact_summary().await;
+        let upd_summary = self.updater.compact_summary().await;
         let ui_port = *self.listen_port.read().await;
 
         let mut val = serde_json::to_value(&snap).unwrap_or_else(|_| json!({}));
@@ -311,6 +329,7 @@ impl App {
             obj.insert("downloads".into(), serde_json::to_value(&dl).unwrap_or_default());
             obj.insert("engine".into(), serde_json::to_value(&eng).unwrap_or_default());
             obj.insert("video".into(), serde_json::to_value(&vid_summary).unwrap_or_default());
+            obj.insert("appUpdate".into(), serde_json::to_value(&upd_summary).unwrap_or_default());
             obj.insert("gateway".into(), serde_json::to_value(&gw).unwrap_or_default());
             obj.insert("cloudGPU".into(), serde_json::to_value(&cloud).unwrap_or_default());
         }
@@ -615,6 +634,10 @@ impl App {
             .route("/api/health", get(handle_ping))
             .route("/api/focus", post(handle_focus))
             .route("/api/exit", post(handle_exit))
+            .route("/api/app/update", get(handle_app_update_status))
+            .route("/api/app/update/install", post(handle_app_update_install))
+            .route("/api/app/update/cancel", post(handle_app_update_cancel))
+            .route("/api/app/update/restart", post(handle_app_update_restart))
             .route("/api/status", get(handle_status))
             .route("/api/start", post(handle_start))
             .route("/api/stop", post(handle_stop))
@@ -2360,7 +2383,10 @@ async fn handle_video_pack_download(
             continue;
         }
         let dest = video::catalog::pack_file_abs_path(&cfg.model_dir, &f.save_rel_path);
-        let already = dest.is_file() && dest.metadata().map(|m| m.len() > 1024).unwrap_or(false);
+        let dest_s = dest.to_string_lossy().into_owned();
+        let already = dest.is_file()
+            && dest.metadata().map(|m| m.len() > 1024).unwrap_or(false)
+            && hf::verify_downloaded_model_file(&dest_s, &dest_s).is_ok();
         if already {
             continue;
         }
@@ -2698,6 +2724,74 @@ async fn handle_video_delete(
     }
 }
 
+/* ---------- App Self-Updater Handlers ---------- */
+
+#[derive(Deserialize, Default)]
+struct UpdateCheckQuery {
+    #[serde(default)]
+    refresh: Option<String>,
+}
+
+async fn handle_app_update_status(
+    State(app): State<Arc<App>>,
+    axum::extract::Query(q): axum::extract::Query<UpdateCheckQuery>,
+) -> impl IntoResponse {
+    let want_refresh = matches!(
+        q.refresh.as_deref().map(|s| s.trim().to_ascii_lowercase()).as_deref(),
+        Some("1") | Some("true") | Some("yes")
+    );
+    if want_refresh {
+        Json(app.updater.check_for_updates(true).await)
+    } else {
+        let cur = app.updater.status().await;
+        if cur.latest_version.is_empty() && cur.state == "idle" {
+            Json(app.updater.check_for_updates(false).await)
+        } else {
+            Json(cur)
+        }
+    }
+}
+
+async fn handle_app_update_install(State(app): State<Arc<App>>) -> Response {
+    match app.updater.start_install(app.data_dir.clone()).await {
+        Ok(()) => Json(json!({ "ok": true })).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": e })),
+        )
+            .into_response(),
+    }
+}
+
+async fn handle_app_update_cancel(State(app): State<Arc<App>>) -> impl IntoResponse {
+    app.updater.cancel_install().await;
+    Json(json!({ "ok": true }))
+}
+
+async fn handle_app_update_restart(State(app): State<Arc<App>>) -> Response {
+    let port = *app.listen_port.read().await;
+    let port_explicit = *app.port_explicit.read().await;
+    let data_dir_explicit = *app.data_dir_explicit.read().await;
+    match app
+        .updater
+        .spawn_relaunch(port, port_explicit, &app.data_dir, data_dir_explicit)
+    {
+        Ok(()) => {
+            let a = Arc::clone(&app);
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(180)).await;
+                a.trigger_shutdown();
+            });
+            Json(json!({ "ok": true, "restarting": true })).into_response()
+        }
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "error": e })),
+        )
+            .into_response(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2740,6 +2834,8 @@ mod tests {
         assert!(st_json.get("gateway").is_some());
         assert!(st_json.get("cloudGPU").is_some());
         assert!(st_json.get("downloads").is_some());
+        assert!(st_json.get("appUpdate").is_some());
+        assert_eq!(st_json["appUpdate"]["currentVersion"], APP_VERSION);
 
         // 3. /api/config round-trip preserves changes across save + reload
         let save_req = Request::builder()

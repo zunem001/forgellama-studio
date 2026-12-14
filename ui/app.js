@@ -69,6 +69,9 @@
     videoLastGalleryCount: -1,
     videoLastFetchAt: 0,
     videoPollInFlight: false,
+    videoQueueingPack: "",
+    appUpdateData: null,
+    appUpdateModalWasState: "",
     cmdIndex: 0,
     cmdItems: []
   };
@@ -582,6 +585,55 @@
         loadVideoStatus();
       }
     }
+
+    // Version badges & In-App Self-Updater state
+    const appVer = s.appVersion || s.version || "2.3.0";
+    const verLabel = `v${appVer}`;
+    const verPill = $("appVerPill");
+    const sbVerTxt = $("sbAppVerText");
+    const sbUpdTag = $("sbAppUpdTag");
+    const engUpdBtn = $("btnEngAppUpdate");
+    const upd = s.appUpdate || {};
+    const uState = upd.state || "idle";
+    if (verPill) {
+      verPill.classList.toggle("has-update", !!upd.updateAvailable && uState !== "ready_to_restart");
+      verPill.classList.toggle("ready-restart", uState === "ready_to_restart");
+      if (uState === "ready_to_restart") {
+        setText(verPill, `↻ v${upd.latestVersion || appVer}`);
+        verPill.title = "Update ready — click to Restart & Apply";
+      } else if (uState === "downloading" || uState === "verifying") {
+        setText(verPill, `↓ ${Math.round(upd.progressPct || 0)}%`);
+        verPill.title = upd.stage || "Updating ForgeLlama Studio…";
+      } else if (upd.updateAvailable && upd.latestVersion) {
+        setText(verPill, `v${appVer} ↑`);
+        verPill.title = `Update v${upd.latestVersion} available — click to install`;
+      } else {
+        setText(verPill, verLabel);
+        verPill.title = `ForgeLlama Studio ${verLabel} — click to check for updates`;
+      }
+    }
+    if (sbVerTxt) setText(sbVerTxt, verLabel);
+    if (sbUpdTag) {
+      sbUpdTag.classList.toggle("has-update", !!upd.updateAvailable && uState !== "ready_to_restart");
+      sbUpdTag.classList.toggle("ready-restart", uState === "ready_to_restart");
+      if (uState === "ready_to_restart") setText(sbUpdTag, "Restart Now");
+      else if (uState === "downloading" || uState === "verifying") setText(sbUpdTag, `↓ ${Math.round(upd.progressPct || 0)}%`);
+      else if (upd.updateAvailable && upd.latestVersion) setText(sbUpdTag, `↑ v${upd.latestVersion}`);
+      else if (upd.latestVersion) setText(sbUpdTag, "Up to date");
+      else setText(sbUpdTag, "Updates");
+    }
+    if (engUpdBtn) {
+      if (uState === "ready_to_restart") setText(engUpdBtn, "↻ Restart to Update");
+      else if (upd.updateAvailable && upd.latestVersion) setText(engUpdBtn, `↑ Update to v${upd.latestVersion}`);
+      else setText(engUpdBtn, `Updates (${verLabel})`);
+    }
+    const updModal = $("appUpdateModal");
+    if (updModal && !updModal.classList.contains("hidden")) {
+      const interesting = uState === "downloading" || uState === "verifying" || state.appUpdateModalWasState !== uState;
+      if (interesting) loadAppUpdateStatus(false);
+    }
+    state.appUpdateModalWasState = uState;
+
     const speed = s.tokensPerSec || state.clientTps;
     const showSpeed = speed > 0 && (effectiveStatus === "ready" || effectiveStatus === "generating");
     $("compactSpeed").classList.toggle("hidden", !showSpeed);
@@ -1230,6 +1282,9 @@
       }
       state.downloads = jobs;
       renderDownloadsQueue();
+      if (state.activeView === "video" && state.videoData) {
+        renderVideoModels(state.videoData);
+      }
       if (newlyCompleted) {
         await loadLocalModels();
         await loadConfig({ preserveDirty: true });
@@ -3855,7 +3910,17 @@ curl ${origin}/v1/messages \\
   $("btnHelp").onclick = () => $("helpModal").classList.remove("hidden");
   $("btnCloseHelp").onclick = () => $("helpModal").classList.add("hidden");
   $("helpModal").onclick = (e) => { if (e.target.id === "helpModal") $("helpModal").classList.add("hidden"); };
-  $("hdrDlPill").onclick = () => switchView("hub");
+  $("hdrDlPill").onclick = () => {
+    const activeVid = (state.downloads || []).some(
+      (j) => (j.status === "downloading" || j.status === "queued") && String(j.repoId || "").startsWith("video:")
+    );
+    if (activeVid) {
+      switchView("video");
+      setVideoTab("models");
+    } else {
+      switchView("hub");
+    }
+  };
 
   $("quickPreset").onchange = async (e) => {
     const id = e.target.value;
@@ -4032,6 +4097,7 @@ curl ${origin}/v1/messages \\
       { title: "Pair a device", sub: "Open instant mobile Pocket Cloud Chat pairing QR code", cat: "Cloud", run: async () => { if (await switchView("api")) openQrModal(getActiveGatewayOrigin(), getActiveGatewayScopeLabel(), getSelectedGatewayKey()); } },
       { title: "Copy OpenAI API Endpoint", sub: $("endpointText").dataset.full || "http://127.0.0.1:9931/v1", cat: "API", kbd: "C", run: () => copyText($("endpointText").dataset.full, "API endpoint copied") },
       { title: "Open Video Studio", sub: "Generate local AI videos with FastWan 2.2, Wan 2.1, LTX-2.3 & MiniMax-H3", cat: "Studio", kbd: "0", run: () => { switchView("video"); } },
+      { title: "Check for ForgeLlama Studio updates", sub: "Inspect app version and 1-click self-update from GitHub Releases", cat: "App", run: () => { openAppUpdateModal(true); } },
       { title: "Check runtime", sub: "Verify llama.cpp, CUDA/cudart, Adreno OpenCL, Metal or Vulkan libraries", cat: "Engine", run: () => { switchView("engine"); } },
       { title: "Open model folder", sub: (state.config && state.config.modelDir) || "Open local GGUF folder", cat: "Files", run: () => apiFetch("/api/open-folder", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ target: "models" }) }, true).catch(() => {}) },
       { title: "Open generated videos folder", sub: "Open saved local AI video clips in Explorer / Finder", cat: "Files", run: () => apiFetch("/api/open-folder", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ target: "videos" }) }, true).catch(() => {}) }
@@ -4278,6 +4344,7 @@ curl ${origin}/v1/messages \\
       $("deleteModal").classList.add("hidden");
       $("tokenModal").classList.add("hidden");
       if ($("qrModal")) $("qrModal").classList.add("hidden");
+      if ($("appUpdateModal")) $("appUpdateModal").classList.add("hidden");
       return;
     }
     if (state.cmdOpen) return;
@@ -4305,6 +4372,7 @@ curl ${origin}/v1/messages \\
   renderChatWorkspace();
   loadConfig({ preserveDirty: true });
   loadLocalModels();
+  pollDownloads();
   if (typeof EventSource === "undefined") pollStatus();
   else connectEventStream();
   setInterval(() => {
@@ -4314,7 +4382,7 @@ curl ${origin}/v1/messages \\
   setInterval(() => {
     if (document.hidden) return;
     const hasActive = state.downloads.some((d) => d.status === "downloading" || d.status === "queued");
-    if (hasActive || state.sawActiveDownload || state.activeView === "hub") pollDownloads();
+    if (hasActive || state.sawActiveDownload || state.activeView === "hub" || state.activeView === "video") pollDownloads();
     if (state.activeView === "engine" && state.status?.engine?.installing) loadEngineStatus();
     if (state.activeView === "api") loadGatewayStatus();
     if (state.activeView === "video" && (state.status?.video?.generating || state.status?.video?.engineInstalling || state.videoData?.packs?.some((p) => p.downloading))) {
@@ -4784,9 +4852,49 @@ curl ${origin}/v1/messages \\
         </div>`;
       }).join("");
 
+      const dlJob = (state.downloads || []).find(
+        (j) => j.repoId === `video:${p.id}` && j.status !== "completed" && j.status !== "cancelled"
+      );
+
+      let dlStatusHtml = "";
+      if (dlJob) {
+        const pct = Math.max(0, Math.min(100, Number(dlJob.progressPct || 0)));
+        const isErr = dlJob.status === "error";
+        const isPaused = dlJob.status === "paused";
+        const spdTxt = dlJob.speedMBps > 0 ? ` · ${Number(dlJob.speedMBps).toFixed(1)} MB/s` : "";
+        const etaTxt = dlJob.etaSec > 0 ? ` · ETA ${fmtEta(dlJob.etaSec)}` : "";
+        const fTxt = dlJob.totalFiles > 1 ? `File ${dlJob.currentFile}/${dlJob.totalFiles} · ` : "";
+        const topLabel = isErr
+          ? `${fTxt}Error`
+          : (isPaused
+              ? `Paused at ${pct.toFixed(1)}%`
+              : (dlJob.status === "queued"
+                  ? "Queued…"
+                  : `${fTxt}${fmtBytes(dlJob.downloadedBytes)} / ${fmtBytes(dlJob.totalBytes)} (${pct.toFixed(1)}%)${spdTxt}${etaTxt}`));
+        const dlActions = isErr || isPaused
+          ? `<button type="button" class="mini-btn accent" data-dl-job="${escHtml(dlJob.id)}" data-dl-act="resume">${isErr ? "Retry" : "Resume"}</button>
+             <button type="button" class="mini-btn danger" data-dl-job="${escHtml(dlJob.id)}" data-dl-act="cancel">Cancel</button>`
+          : `<button type="button" class="mini-btn" data-dl-job="${escHtml(dlJob.id)}" data-dl-act="pause">Pause</button>
+             <button type="button" class="mini-btn danger" data-dl-job="${escHtml(dlJob.id)}" data-dl-act="cancel">Cancel</button>`;
+        dlStatusHtml = `<div class="vid-pack-dl${isErr ? " err" : ""}">
+          <div class="vid-pack-dl-top">
+            <span class="mono">${escHtml(topLabel)}</span>
+            <div class="vid-pack-dl-actions">${dlActions}</div>
+          </div>
+          <div class="dl-bar${isErr ? " err" : ""}"><i style="width:${pct}%"></i></div>
+          ${dlJob.error ? `<div class="vid-pack-dl-err">${escHtml(dlJob.error)}</div>` : ""}
+        </div>`;
+      }
+
       let footBtn = "";
       if (p.installed) {
         footBtn = `<button type="button" class="btn btn-secondary sm" data-vid-use="${escHtml(p.id)}">✓ Use in Studio →</button>`;
+      } else if (state.videoQueueingPack === p.id) {
+        footBtn = `<button type="button" class="btn btn-secondary sm" disabled>⏳ Starting Download…</button>`;
+      } else if (dlJob && (dlJob.status === "downloading" || dlJob.status === "queued")) {
+        footBtn = `<button type="button" class="btn btn-secondary sm" disabled>⏳ Downloading ${Math.round(dlJob.progressPct || 0)}%…</button>`;
+      } else if (dlJob && (dlJob.status === "paused" || dlJob.status === "error")) {
+        footBtn = `<button type="button" class="btn btn-primary sm" data-vid-dl="${escHtml(p.id)}">${dlJob.status === "error" ? "Retry Pack" : "Resume Pack"}</button>`;
       } else if (p.downloading) {
         footBtn = `<button type="button" class="btn btn-secondary sm" disabled>⏳ Downloading Components…</button>`;
       } else {
@@ -4804,6 +4912,7 @@ curl ${origin}/v1/messages \\
         <div class="vid-pc-pills">${fitPill}${caps}</div>
         <div class="vid-pc-desc">${escHtml(p.description)}<br><span style="color:var(--text-3)">${escHtml(p.fitNote)}</span></div>
         ${sharedNote}
+        ${dlStatusHtml}
         <div class="vid-pc-files">${filesHtml}</div>
         <div class="vid-pc-foot">
           <span class="mono" style="font-size:11px;color:var(--text-3)">Min ${p.minVramGB} GB VRAM · ${p.steps} steps default</span>
@@ -4928,7 +5037,9 @@ curl ${origin}/v1/messages \\
   }
 
   async function downloadVideoPack(packId) {
-    if (!packId) return;
+    if (!packId || state.videoQueueingPack === packId) return;
+    state.videoQueueingPack = packId;
+    if (state.videoData) renderVideoModels(state.videoData);
     try {
       const r = await apiFetch("/api/video/packs/download", {
         method: "POST",
@@ -4940,11 +5051,14 @@ curl ${origin}/v1/messages \\
         toast(j.error || "Could not start model pack download.");
         return;
       }
-      toast(j.alreadyInstalled ? `${packId} is already complete on disk!` : `Queued ${packId} in Downloads — check bottom bar!`);
-      loadVideoStatus();
-      pollDownloads();
+      toast(j.alreadyInstalled ? `${packId} is already complete on disk!` : `Downloading ${packId} — track progress right on the card!`);
+      await pollDownloads();
+      await loadVideoStatus();
     } catch {
       toast("Could not reach Forge backend.");
+    } finally {
+      state.videoQueueingPack = "";
+      if (state.videoData) renderVideoModels(state.videoData);
     }
   }
 
@@ -5198,7 +5312,18 @@ curl ${origin}/v1/messages \\
       renderVideoRecent(state.videoData);
     });
 
-    $("vidPacksGrid")?.addEventListener("click", (e) => {
+    $("vidPacksGrid")?.addEventListener("click", async (e) => {
+      const dlActBtn = e.target.closest("[data-dl-act]");
+      if (dlActBtn) {
+        await apiFetch("/api/downloads/action", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ id: dlActBtn.dataset.dlJob, action: dlActBtn.dataset.dlAct })
+        }, true).catch(() => {});
+        await pollDownloads();
+        await loadVideoStatus();
+        return;
+      }
       const dlBtn = e.target.closest("[data-vid-dl]");
       if (dlBtn) { downloadVideoPack(dlBtn.dataset.vidDl); return; }
       const useBtn = e.target.closest("[data-vid-use]");
@@ -5232,4 +5357,187 @@ curl ${origin}/v1/messages \\
   }
 
   initVideoStudio();
+
+  /* ==================== APP SELF-UPDATER ==================== */
+  async function loadAppUpdateStatus(force) {
+    try {
+      const url = force ? "/api/app/update?refresh=true" : "/api/app/update";
+      const r = await apiFetch(url, { cache: "no-store" }, false);
+      const data = await r.json().catch(() => null);
+      if (data) {
+        state.appUpdateData = data;
+        renderAppUpdateModal(data);
+      }
+    } catch {}
+  }
+
+  function renderAppUpdateModal(data) {
+    if (!data) return;
+    const curVer = data.currentVersion || (state.status && state.status.appVersion) || "2.3.0";
+    setText($("updCurVer"), `v${curVer}`);
+    setText($("updLatestVer"), data.latestVersion ? `v${data.latestVersion}` : "Unknown");
+
+    const pill = $("updStatusPill");
+    const st = data.state || "idle";
+    if (pill) {
+      if (st === "checking") {
+        setText(pill, "Checking…");
+        pill.className = "pill partial";
+      } else if (st === "downloading" || st === "verifying") {
+        setText(pill, `Updating ${Math.round(data.progressPct || 0)}%`);
+        pill.className = "pill partial";
+      } else if (st === "ready_to_restart") {
+        setText(pill, "✓ Ready to Restart");
+        pill.className = "pill fit-gpu";
+      } else if (st === "installer_launched") {
+        setText(pill, "Installer Open");
+        pill.className = "pill fit-gpu";
+      } else if (st === "error") {
+        setText(pill, "Error");
+        pill.className = "pill fit-large";
+      } else if (data.updateAvailable) {
+        setText(pill, "↑ Update Available");
+        pill.className = "pill best-pick";
+      } else {
+        setText(pill, "✓ Up to Date");
+        pill.className = "pill fit-gpu";
+      }
+    }
+
+    const assetTxt = data.assetName
+      ? `Package: ${data.assetName}${data.assetSizeMB > 0 ? ` (${data.assetSizeMB} MB)` : ""}`
+      : "No matching release asset for this platform.";
+    setText($("updAssetInfo"), data.stage ? `${data.stage} · ${assetTxt}` : assetTxt);
+
+    const progWrap = $("updProgWrap");
+    const activeProg = st === "downloading" || st === "verifying";
+    if (progWrap) {
+      progWrap.classList.toggle("hidden", !activeProg);
+      if (activeProg) {
+        const pct = Math.max(3, Math.min(100, Number(data.progressPct || 0)));
+        setText($("updProgStage"), data.stage || "Updating…");
+        const mbTxt = data.totalMB > 0 ? ` (${Number(data.downloadedMB || 0).toFixed(1)} / ${Number(data.totalMB).toFixed(1)} MB)` : "";
+        const spdTxt = data.speedMBps > 0 ? ` · ${Number(data.speedMBps).toFixed(1)} MB/s` : "";
+        setText($("updProgPct"), `${Math.round(pct)}%${mbTxt}${spdTxt}`);
+        if ($("updProgFill")) $("updProgFill").style.width = `${pct}%`;
+      }
+    }
+
+    const errBox = $("updErrBox");
+    if (errBox) {
+      errBox.classList.toggle("hidden", !data.error);
+      if (data.error) setText(errBox, data.error);
+    }
+
+    const notesEl = $("updNotesBox");
+    if (notesEl) {
+      setText(notesEl, (data.releaseNotes || "").trim() || "No release notes provided.");
+    }
+
+    const relLink = $("updReleaseLink");
+    if (relLink && data.releaseUrl) relLink.href = data.releaseUrl;
+
+    const btnCheck = $("btnUpdCheck");
+    const btnCancel = $("btnUpdCancel");
+    const btnInstall = $("btnUpdInstall");
+    const btnRestart = $("btnUpdRestart");
+
+    if (btnCheck) btnCheck.disabled = st === "checking" || activeProg;
+    if (btnCancel) btnCancel.classList.toggle("hidden", st !== "downloading");
+    if (btnInstall) {
+      const showInst = !!data.updateAvailable && !!data.canSelfUpdate && !activeProg && st !== "ready_to_restart" && st !== "installer_launched";
+      btnInstall.classList.toggle("hidden", !showInst);
+      btnInstall.disabled = activeProg;
+    }
+    if (btnRestart) {
+      btnRestart.classList.toggle("hidden", st !== "ready_to_restart");
+    }
+  }
+
+  function openAppUpdateModal(forceCheck) {
+    const modal = $("appUpdateModal");
+    if (!modal) return;
+    modal.classList.remove("hidden");
+    if (state.appUpdateData) renderAppUpdateModal(state.appUpdateData);
+    loadAppUpdateStatus(!!forceCheck);
+  }
+
+  function closeAppUpdateModal() {
+    $("appUpdateModal")?.classList.add("hidden");
+  }
+
+  async function startAppUpdateInstall() {
+    try {
+      const r = await apiFetch("/api/app/update/install", { method: "POST" }, true);
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok || !j.ok) {
+        toast(j.error || "Could not start update download.");
+        return;
+      }
+      toast("Downloading ForgeLlama Studio update…");
+      loadAppUpdateStatus(false);
+    } catch {
+      toast("Could not reach Forge backend.");
+    }
+  }
+
+  async function cancelAppUpdateInstall() {
+    await apiFetch("/api/app/update/cancel", { method: "POST" }, true).catch(() => {});
+    loadAppUpdateStatus(false);
+  }
+
+  async function restartAppForUpdate() {
+    const btn = $("btnUpdRestart");
+    if (btn) btn.disabled = true;
+    $("updReconnectNote")?.classList.remove("hidden");
+    try {
+      const r = await apiFetch("/api/app/update/restart", { method: "POST" }, true);
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok || !j.ok) {
+        toast(j.error || "Restart failed.");
+        if (btn) btn.disabled = false;
+        $("updReconnectNote")?.classList.add("hidden");
+        return;
+      }
+      const oldVer = state.appUpdateData?.currentVersion || "";
+      let tries = 0;
+      const timer = setInterval(async () => {
+        tries++;
+        if (tries > 60) {
+          clearInterval(timer);
+          location.reload();
+          return;
+        }
+        try {
+          const ping = await fetch(`/api/ping?t=${Date.now()}`, { cache: "no-store" });
+          if (ping.ok) {
+            const pJson = await ping.json().catch(() => ({}));
+            if (tries >= 2 || (pJson.version && pJson.version !== oldVer)) {
+              clearInterval(timer);
+              location.reload();
+            }
+          }
+        } catch {}
+      }, 450);
+    } catch {
+      toast("Restart request failed.");
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  function initAppUpdater() {
+    $("appVerPill")?.addEventListener("click", () => openAppUpdateModal(true));
+    $("btnAppUpdateFooter")?.addEventListener("click", () => openAppUpdateModal(true));
+    $("btnEngAppUpdate")?.addEventListener("click", () => openAppUpdateModal(true));
+    $("btnCloseAppUpdate")?.addEventListener("click", closeAppUpdateModal);
+    $("appUpdateModal")?.addEventListener("click", (e) => {
+      if (e.target && e.target.id === "appUpdateModal") closeAppUpdateModal();
+    });
+    $("btnUpdCheck")?.addEventListener("click", () => loadAppUpdateStatus(true));
+    $("btnUpdCancel")?.addEventListener("click", cancelAppUpdateInstall);
+    $("btnUpdInstall")?.addEventListener("click", startAppUpdateInstall);
+    $("btnUpdRestart")?.addEventListener("click", restartAppForUpdate);
+  }
+
+  initAppUpdater();
 })();

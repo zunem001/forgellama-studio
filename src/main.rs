@@ -15,6 +15,7 @@ mod platform;
 mod qrcode;
 mod server;
 mod telemetry;
+mod updater;
 mod video;
 
 use server::{App, APP_VERSION};
@@ -28,6 +29,8 @@ const PREFERRED_PORTS: [u16; 5] = [18765, 18766, 18767, 27121, 27122];
 struct CliArgs {
     port: u16,
     port_explicit: bool,
+    prefer_port: u16,
+    wait_pid: i32,
     data_dir: String,
     data_dir_explicit: bool,
     no_browser: bool,
@@ -52,6 +55,14 @@ fn parse_args() -> CliArgs {
                     cli.port = p;
                     cli.port_explicit = true;
                 }
+            }
+        } else if let Some(val) = arg.strip_prefix("--prefer-port=") {
+            if let Ok(p) = val.parse::<u16>() {
+                cli.prefer_port = p;
+            }
+        } else if let Some(val) = arg.strip_prefix("--wait-pid=") {
+            if let Ok(pid) = val.parse::<i32>() {
+                cli.wait_pid = pid;
             }
         } else if let Some(val) = arg.strip_prefix("--data-dir=") {
             cli.data_dir = val.to_string();
@@ -142,7 +153,7 @@ async fn check_existing_instance(cli: &CliArgs, default_data_dir: &str) -> bool 
     false
 }
 
-async fn bind_listener(requested_port: u16) -> Result<(TcpListener, u16), String> {
+async fn bind_listener(requested_port: u16, prefer_port: u16) -> Result<(TcpListener, u16), String> {
     if requested_port > 0 {
         let addr = format!("127.0.0.1:{}", requested_port);
         let l = TcpListener::bind(&addr)
@@ -150,6 +161,14 @@ async fn bind_listener(requested_port: u16) -> Result<(TcpListener, u16), String
             .map_err(|e| format!("Could not bind {}: {}", addr, e))?;
         let p = l.local_addr().map(|a| a.port()).unwrap_or(requested_port);
         return Ok((l, p));
+    }
+
+    if prefer_port > 0 {
+        let addr = format!("127.0.0.1:{}", prefer_port);
+        if let Ok(l) = TcpListener::bind(&addr).await {
+            let p = l.local_addr().map(|a| a.port()).unwrap_or(prefer_port);
+            return Ok((l, p));
+        }
     }
 
     for port in PREFERRED_PORTS {
@@ -273,6 +292,17 @@ fn main() {
 }
 
 async fn async_main(cli: CliArgs) {
+    if cli.wait_pid > 0 {
+        for _ in 0..80 {
+            if !platform::get_process_stats(cli.wait_pid).alive {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(150)).await;
+    }
+    updater::cleanup_old_binaries();
+
     let default_data_dir = config::resolve_data_dir("");
     let data_dir = config::resolve_data_dir(&cli.data_dir);
 
@@ -280,7 +310,7 @@ async fn async_main(cli: CliArgs) {
         return;
     }
 
-    let (listener, port) = match bind_listener(cli.port).await {
+    let (listener, port) = match bind_listener(cli.port, cli.prefer_port).await {
         Ok(x) => x,
         Err(e) => {
             platform::show_error_dialog("ForgeLlama Studio — Startup Error", &e);
@@ -290,6 +320,8 @@ async fn async_main(cli: CliArgs) {
 
     let url = format!("http://127.0.0.1:{}", port);
     let app = App::new(data_dir.clone(), port);
+    *app.port_explicit.write().await = cli.port_explicit;
+    *app.data_dir_explicit.write().await = cli.data_dir_explicit;
     *app.ui_url.write().await = url.clone();
 
     if !cli.port_explicit {

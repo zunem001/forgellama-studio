@@ -16,7 +16,10 @@
         <img class="sb-logo" src="/assets/forgellama.png" alt="">
         <div class="sb-brand-text">
           <div class="sb-wordmark">ForgeLlama <span class="sb-sub">Studio</span></div>
-          <button class="sb-build-btn" id="buildBadge" type="button" title="Inspect llama.cpp engine & GPU/CUDA runtime">llama.cpp local engine</button>
+          <div class="sb-meta-row">
+            <button class="sb-ver-pill" id="appVerPill" type="button" title="ForgeLlama Studio version &amp; updates">v2.3.0</button>
+            <button class="sb-build-btn" id="buildBadge" type="button" title="Inspect llama.cpp engine &amp; GPU/CUDA runtime">llama.cpp</button>
+          </div>
         </div>
       </div>
 
@@ -128,6 +131,10 @@
             <span>Shortcuts</span>
           </button>
         </div>
+        <button class="sb-ver-bar" id="btnAppUpdateFooter" type="button" title="Inspect version &amp; check for ForgeLlama Studio updates">
+          <span class="mono" id="sbAppVerText">v2.3.0</span>
+          <span class="sb-upd-tag" id="sbAppUpdTag">Updates</span>
+        </button>
       </div>
     </aside>
 
@@ -779,6 +786,7 @@
               <h2>Runtime</h2>
             </div>
             <div class="vh-actions">
+              <button class="mini-btn" id="btnEngAppUpdate" type="button" title="Check for ForgeLlama Studio software updates">App Updates</button>
               <button class="mini-btn" id="btnRefreshEngine">Refresh</button>
             </div>
           </div>
@@ -1359,6 +1367,57 @@
       <div class="modal-actions">
         <button class="btn btn-secondary sm" id="btnCopyQrLink" type="button">Copy Pairing Link</button>
         <button class="btn btn-primary sm" id="btnOpenRemoteChat" type="button">Open Chat in Browser ↗</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ForgeLlama Studio Software Update Modal -->
+  <div class="modal-backdrop hidden" id="appUpdateModal">
+    <div class="modal-card wide" role="dialog" aria-label="ForgeLlama Studio Software Updates">
+      <div class="modal-head">
+        <h3>ForgeLlama Studio Updates</h3>
+        <button class="icon-btn sm" id="btnCloseAppUpdate" aria-label="Close">
+          <svg viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+      <div class="upd-body">
+        <div class="upd-ver-card">
+          <div class="upd-ver-cols">
+            <div>
+              <div class="vid-label">Installed</div>
+              <div class="mono upd-ver-num" id="updCurVer">v2.3.0</div>
+            </div>
+            <div>
+              <div class="vid-label">Latest Release</div>
+              <div class="mono upd-ver-num" id="updLatestVer">Checking…</div>
+            </div>
+            <span class="pill quant" id="updStatusPill">Checking…</span>
+          </div>
+          <div class="upd-asset-row" id="updAssetInfo">Checking official GitHub Releases…</div>
+        </div>
+
+        <div class="upd-prog hidden" id="updProgWrap">
+          <div class="vid-eng-prog-meta">
+            <span id="updProgStage">Downloading update…</span>
+            <span class="mono" id="updProgPct">0%</span>
+          </div>
+          <div class="prog-track"><div class="prog-fill" id="updProgFill" style="width:0%"></div></div>
+        </div>
+
+        <div class="upd-err hidden" id="updErrBox"></div>
+        <div class="upd-reconnect hidden" id="updReconnectNote">Restarting ForgeLlama Studio into the new version — this page will reconnect automatically…</div>
+
+        <details class="vid-adv" open>
+          <summary>Release Notes</summary>
+          <pre class="upd-notes-box" id="updNotesBox">Loading release notes…</pre>
+        </details>
+      </div>
+      <div class="modal-actions">
+        <a class="mini-btn" id="updReleaseLink" href="https://github.com/zunem001/forgellama-studio/releases" target="_blank" rel="noopener">GitHub Releases ↗</a>
+        <button class="btn btn-secondary sm" id="btnUpdCheck" type="button">Check Again</button>
+        <button class="btn btn-secondary sm hidden" id="btnUpdCancel" type="button">Cancel</button>
+        <button class="btn btn-primary sm hidden" id="btnUpdInstall" type="button">Download &amp; Install Update</button>
+        <button class="btn btn-primary sm hidden" id="btnUpdRestart" type="button">Restart Now to Apply</button>
       </div>
     </div>
   </div>

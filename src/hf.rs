@@ -9,7 +9,7 @@ use reqwest::redirect::Policy;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs::{self, File};
-use std::io::Read;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -1079,6 +1079,39 @@ impl DownloadManager {
         quant: String,
         files: Vec<DownloadFile>,
     ) -> String {
+        let first_dest = files.first().map(|f| f.dest_path.clone()).unwrap_or_default();
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let same_job = |j: &DownloadJob| -> bool {
+            (j.repo_id == repo_id && j.quant == quant)
+                || (!first_dest.is_empty()
+                    && j.files
+                        .first()
+                        .map(|f| f.dest_path.eq_ignore_ascii_case(&first_dest))
+                        .unwrap_or(false))
+        };
+
+        if let Some(existing) = g
+            .jobs
+            .iter_mut()
+            .find(|j| same_job(j) && (j.status == "downloading" || j.status == "queued" || j.status == "paused"))
+        {
+            if existing.status == "paused" {
+                existing.pause_requested = false;
+                existing.cancel_requested = false;
+                existing.error.clear();
+                existing.status = "queued".into();
+                let id = existing.id.clone();
+                drop(g);
+                self.notify.notify_one();
+                return id;
+            }
+            return existing.id.clone();
+        }
+
+        // Replace stale failed/cancelled jobs for the exact same asset so retries don't stack duplicates.
+        g.jobs
+            .retain(|j| !(same_job(j) && (j.status == "error" || j.status == "cancelled")));
+
         let tot: u64 = files.iter().map(|f| f.size_bytes).sum();
         let ns = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -1102,7 +1135,6 @@ impl DownloadManager {
             cancel_requested: false,
             cancel_tx: None,
         };
-        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         g.jobs.insert(0, job);
         if g.jobs.len() > 24 {
             g.jobs.truncate(24);
@@ -1293,10 +1325,13 @@ impl DownloadManager {
                 let _ = fs::create_dir_all(parent);
             }
             if let Ok(info) = fs::metadata(&dest_path) {
-                if size_bytes > 0 && info.len() == size_bytes {
+                if ((size_bytes > 0 && info.len() == size_bytes) || (size_bytes == 0 && info.len() > 1024))
+                    && verify_downloaded_model_file(&dest_path, &dest_path).is_ok()
+                {
                     let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
                     if let Some(j) = g.jobs.iter_mut().find(|j| j.id == job_id) {
-                        j.files[idx].downloaded_bytes = size_bytes;
+                        j.files[idx].size_bytes = info.len();
+                        j.files[idx].downloaded_bytes = info.len();
                         j.files[idx].done = true;
                         recalc_job_totals(j);
                     }
@@ -1308,13 +1343,20 @@ impl DownloadManager {
             let chunks_meta_path = format!("{part_path}.chunks");
 
             // Probe redirect target & range support when total size is large
+            let mut probed_total_len: u64 = 0;
             let can_parallel = if size_bytes >= PARALLEL_THRESHOLD_BYTES || fs::metadata(&chunks_meta_path).is_ok() {
                 match resolve_final_url(&self.client, &item_url, &token).await {
                     Ok((final_url, send_auth)) => {
                         match probe_range_support(&self.client, &final_url, if send_auth { &token } else { "" }).await {
                             Ok((supports_range, probed_len)) => {
-                                if size_bytes == 0 && probed_len > 0 {
+                                if probed_len > 0 {
+                                    probed_total_len = probed_len;
                                     size_bytes = probed_len;
+                                    let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+                                    if let Some(j) = g.jobs.iter_mut().find(|j| j.id == job_id) {
+                                        j.files[idx].size_bytes = probed_len;
+                                        recalc_job_totals(j);
+                                    }
                                 }
                                 if supports_range && size_bytes >= PARALLEL_THRESHOLD_BYTES {
                                     Some((final_url, if send_auth { token.clone() } else { String::new() }, size_bytes))
@@ -1330,6 +1372,25 @@ impl DownloadManager {
             } else {
                 None
             };
+
+            if probed_total_len > 0 {
+                if let Ok(info) = fs::metadata(&dest_path) {
+                    if info.len() == probed_total_len
+                        && verify_downloaded_model_file(&dest_path, &dest_path).is_ok()
+                    {
+                        let _ = fs::remove_file(&part_path);
+                        let _ = fs::remove_file(&chunks_meta_path);
+                        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+                        if let Some(j) = g.jobs.iter_mut().find(|j| j.id == job_id) {
+                            j.files[idx].size_bytes = info.len();
+                            j.files[idx].downloaded_bytes = info.len();
+                            j.files[idx].done = true;
+                            recalc_job_totals(j);
+                        }
+                        continue;
+                    }
+                }
+            }
 
             if let Some((final_url, dl_tok, total_sz)) = can_parallel {
                 if let Err(err) = self
@@ -1377,10 +1438,10 @@ impl DownloadManager {
             if interrupted || run_err.is_some() {
                 break;
             }
-            if !verify_gguf_magic(&part_path) {
+            if let Err(err_msg) = verify_downloaded_model_file(&part_path, &dest_path) {
                 let _ = fs::remove_file(&part_path);
                 let _ = fs::remove_file(&chunks_meta_path);
-                run_err = Some("downloaded file is not a valid GGUF binary (check repo permissions or HF token)".into());
+                run_err = Some(err_msg);
                 break;
             }
             let _ = fs::remove_file(&chunks_meta_path);
@@ -1961,6 +2022,85 @@ fn verify_gguf_magic(path: &str) -> bool {
     f.read_exact(&mut magic).is_ok() && &magic == b"GGUF"
 }
 
+fn verify_safetensors_header(path: &str) -> bool {
+    let Ok(mut f) = fs::File::open(path) else {
+        return false;
+    };
+    let Ok(meta) = f.metadata() else {
+        return false;
+    };
+    let file_len = meta.len();
+    if file_len < 16 {
+        return false;
+    }
+    let mut head = [0u8; 64];
+    let n = f.read(&mut head).unwrap_or(0);
+    if n < 10 {
+        return false;
+    }
+    let header_len = u64::from_le_bytes(head[0..8].try_into().unwrap());
+    let Some(header_end) = header_len.checked_add(8) else {
+        return false;
+    };
+    if header_len < 2 || header_len > 100_000_000 || header_end > file_len {
+        return false;
+    }
+    let first_non_ws = head[8..n].iter().copied().find(|b| !b.is_ascii_whitespace());
+    if first_non_ws != Some(b'{') {
+        return false;
+    }
+    let tail_start = header_end.saturating_sub(64).max(8);
+    let tail_len = (header_end - tail_start) as usize;
+    if f.seek(SeekFrom::Start(tail_start)).is_err() {
+        return false;
+    }
+    let mut tail = vec![0u8; tail_len];
+    if f.read_exact(&mut tail).is_err() {
+        return false;
+    }
+    let last_non_ws = tail.iter().rev().copied().find(|b| !b.is_ascii_whitespace());
+    last_non_ws == Some(b'}')
+}
+
+pub(crate) fn verify_downloaded_model_file(part_path: &str, dest_path: &str) -> Result<(), String> {
+    let lower = dest_path.to_ascii_lowercase();
+    if lower.ends_with(".gguf") {
+        if verify_gguf_magic(part_path) {
+            return Ok(());
+        }
+        return Err(
+            "downloaded file is not a valid GGUF binary (check repo permissions or HF token)".into(),
+        );
+    }
+    if lower.ends_with(".safetensors") {
+        if verify_safetensors_header(part_path) {
+            return Ok(());
+        }
+        return Err(
+            "downloaded file is not a valid Safetensors binary (check repo permissions or HF token)"
+                .into(),
+        );
+    }
+    let Ok(mut f) = fs::File::open(part_path) else {
+        return Err("downloaded model file is missing or unreadable".into());
+    };
+    let len = f.metadata().map(|m| m.len()).unwrap_or(0);
+    if len == 0 {
+        return Err("downloaded model file is empty".into());
+    }
+    let mut buf = [0u8; 64];
+    let n = f.read(&mut buf).unwrap_or(0);
+    let prefix = String::from_utf8_lossy(&buf[..n]).trim_start().to_ascii_lowercase();
+    if prefix.starts_with("<!doctype")
+        || prefix.starts_with("<html")
+        || prefix.starts_with("<head")
+        || prefix.starts_with("version https://git-lfs.github.com/spec/")
+    {
+        return Err("downloaded file is an HTML error page or LFS pointer instead of model binary".into());
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2162,5 +2302,111 @@ mod tests {
 
         dm.stop();
         srv_handle.abort();
+    }
+
+    #[test]
+    fn test_verify_downloaded_model_file_gguf_and_safetensors() {
+        let dir = tempdir().unwrap();
+
+        let good_gguf = dir.path().join("model.gguf");
+        fs::write(&good_gguf, b"GGUF\x03\x00\x00\x00testpayload").unwrap();
+        let p_gguf = good_gguf.to_str().unwrap();
+        assert!(verify_downloaded_model_file(p_gguf, p_gguf).is_ok());
+
+        let bad_gguf = dir.path().join("bad.gguf");
+        fs::write(&bad_gguf, b"<!doctype html><html>error</html>").unwrap();
+        let p_bad_gguf = bad_gguf.to_str().unwrap();
+        assert!(verify_downloaded_model_file(p_bad_gguf, p_bad_gguf).is_err());
+
+        // Valid safetensors: 8-byte little-endian header_len + space-padded JSON header + tensor bytes
+        let hdr = br#"{"vae.weight":{"dtype":"BF16","shape":[2],"data_offsets":[0,4]}}   "#;
+        let mut st_bytes = (hdr.len() as u64).to_le_bytes().to_vec();
+        st_bytes.extend_from_slice(hdr);
+        st_bytes.extend_from_slice(&[0u8; 16]);
+        let good_st = dir.path().join("wan2.2_vae.safetensors");
+        fs::write(&good_st, &st_bytes).unwrap();
+        let p_good_st = good_st.to_str().unwrap();
+        assert!(verify_downloaded_model_file(p_good_st, p_good_st).is_ok());
+
+        // HTML error masquerading as .safetensors must fail
+        let html_st = dir.path().join("html_err.safetensors");
+        fs::write(&html_st, b"<!DOCTYPE html><html>401 Unauthorized</html>").unwrap();
+        let p_html_st = html_st.to_str().unwrap();
+        assert!(verify_downloaded_model_file(p_html_st, p_html_st).is_err());
+
+        // Git LFS pointer masquerading as .safetensors must fail
+        let lfs_st = dir.path().join("lfs.safetensors");
+        fs::write(
+            &lfs_st,
+            b"version https://git-lfs.github.com/spec/v1\noid sha256:abc\nsize 123\n",
+        )
+        .unwrap();
+        let p_lfs_st = lfs_st.to_str().unwrap();
+        assert!(verify_downloaded_model_file(p_lfs_st, p_lfs_st).is_err());
+
+        // Truncated safetensors (declared header extends beyond file length) must fail
+        let mut trunc = (4096u64).to_le_bytes().to_vec();
+        trunc.extend_from_slice(br#"{"a":{}}"#);
+        let trunc_st = dir.path().join("trunc.safetensors");
+        fs::write(&trunc_st, &trunc).unwrap();
+        let p_trunc = trunc_st.to_str().unwrap();
+        assert!(verify_downloaded_model_file(p_trunc, p_trunc).is_err());
+    }
+
+    #[test]
+    fn test_enqueue_deduplicates_active_and_replaces_errored_jobs() {
+        let dm = DownloadManager {
+            inner: Mutex::new(DmState {
+                jobs: Vec::new(),
+                token: String::new(),
+                stopped: false,
+            }),
+            client: reqwest::Client::new(),
+            notify: Notify::new(),
+        };
+
+        let sample_files = || {
+            vec![DownloadFile {
+                url: "https://example.com/a.safetensors".into(),
+                dest_path: "D:/models/shared/wan2.2_vae.safetensors".into(),
+                file_name: "wan2.2_vae.safetensors".into(),
+                size_bytes: 1_000,
+                downloaded_bytes: 0,
+                done: false,
+            }]
+        };
+
+        let id1 = dm.enqueue(
+            "video:fastwan22-5b".into(),
+            "FastWan 2.2 Turbo 5B".into(),
+            "3-Step Turbo".into(),
+            sample_files(),
+        );
+        let id2 = dm.enqueue(
+            "video:fastwan22-5b".into(),
+            "FastWan 2.2 Turbo 5B".into(),
+            "3-Step Turbo".into(),
+            sample_files(),
+        );
+        assert_eq!(id1, id2);
+        assert_eq!(dm.list().len(), 1);
+
+        // Simulate failed download, then enqueue again -> replaces old error instead of stacking 2 cards
+        {
+            let mut g = dm.inner.lock().unwrap();
+            g.jobs[0].status = "error".into();
+            g.jobs[0].error = "network timeout".into();
+        }
+        let id3 = dm.enqueue(
+            "video:fastwan22-5b".into(),
+            "FastWan 2.2 Turbo 5B".into(),
+            "3-Step Turbo".into(),
+            sample_files(),
+        );
+        assert_ne!(id3, id1);
+        let jobs = dm.list();
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0].id, id3);
+        assert_eq!(jobs[0].status, "queued");
     }
 }
