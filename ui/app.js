@@ -67,6 +67,8 @@
     videoCurrentFile: "",
     videoWasGenerating: false,
     videoLastGalleryCount: -1,
+    videoLastStage: "",
+    videoWasEngineInstalling: false,
     videoLastFetchAt: 0,
     videoPollInFlight: false,
     videoQueueingPack: "",
@@ -579,15 +581,31 @@
     const vid = s.video || {};
     const dotVid = $("dotVideoLive");
     if (dotVid) dotVid.classList.toggle("hidden", !(vid.generating || vid.engineInstalling));
-    if (state.activeView === "video" && (vid.generating || vid.engineInstalling || vid.galleryCount !== state.videoLastGalleryCount)) {
+    if (state.activeView === "video") {
+      const llmPauseRow = $("vidPauseLlmRow");
+      const llmLive = effectiveStatus === "ready" || effectiveStatus === "generating" || effectiveStatus === "loading";
+      if (llmPauseRow) llmPauseRow.classList.toggle("hidden", !llmLive);
+
+      const transitionFinished =
+        (state.videoWasGenerating && !vid.generating) ||
+        (state.videoWasEngineInstalling && !vid.engineInstalling) ||
+        vid.galleryCount !== state.videoLastGalleryCount ||
+        (vid.stage && vid.stage !== state.videoLastStage);
+
       const now = Date.now();
-      if (!state.videoPollInFlight && now - state.videoLastFetchAt > 850) {
-        loadVideoStatus();
+      if (transitionFinished || ((vid.generating || vid.engineInstalling) && now - state.videoLastFetchAt > 450)) {
+        if (!state.videoPollInFlight || transitionFinished) {
+          state.videoLastStage = vid.stage || "";
+          loadVideoStatus();
+        }
       }
+    } else {
+      state.videoLastStage = vid.stage || "";
     }
+    state.videoWasEngineInstalling = !!vid.engineInstalling;
 
     // Version badges & In-App Self-Updater state
-    const appVer = s.appVersion || s.version || "2.3.0";
+    const appVer = s.appVersion || s.version || "2.3.1";
     const verLabel = `v${appVer}`;
     const verPill = $("appVerPill");
     const sbVerTxt = $("sbAppVerText");
@@ -4385,7 +4403,7 @@ curl ${origin}/v1/messages \\
     if (hasActive || state.sawActiveDownload || state.activeView === "hub" || state.activeView === "video") pollDownloads();
     if (state.activeView === "engine" && state.status?.engine?.installing) loadEngineStatus();
     if (state.activeView === "api") loadGatewayStatus();
-    if (state.activeView === "video" && (state.status?.video?.generating || state.status?.video?.engineInstalling || state.videoData?.packs?.some((p) => p.downloading))) {
+    if (state.activeView === "video" && (state.status?.video?.generating || state.status?.video?.engineInstalling || state.videoWasGenerating || state.videoData?.packs?.some((p) => p.downloading))) {
       loadVideoStatus();
     }
   }, 1500);
@@ -5084,9 +5102,12 @@ curl ${origin}/v1/messages \\
         toast(j.error || "Start a local LLM (or Cloud GPU) in Chat & Studio to use AI Enhance.");
         return;
       }
-      if (j.enhanced && promptEl) {
-        promptEl.value = j.enhanced;
+      const enhanced = String(j.enhanced || j.prompt || "").trim();
+      if (enhanced && promptEl) {
+        promptEl.value = enhanced;
         toast("Prompt enhanced by your local AI!");
+      } else {
+        toast("Local AI returned an empty prompt — try again.");
       }
     } catch {
       toast("Failed to enhance prompt.");
@@ -5373,7 +5394,7 @@ curl ${origin}/v1/messages \\
 
   function renderAppUpdateModal(data) {
     if (!data) return;
-    const curVer = data.currentVersion || (state.status && state.status.appVersion) || "2.3.0";
+    const curVer = data.currentVersion || (state.status && state.status.appVersion) || "2.3.1";
     setText($("updCurVer"), `v${curVer}`);
     setText($("updLatestVer"), data.latestVersion ? `v${data.latestVersion}` : "Unknown");
 

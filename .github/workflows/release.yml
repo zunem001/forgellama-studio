@@ -16,7 +16,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  RELEASE_VERSION: "2.3.0"
+  RELEASE_VERSION: "2.3.1"
 
 jobs:
   test-and-build-windows-x64:
@@ -140,13 +140,13 @@ jobs:
         run: |
           TAG="${GITHUB_REF#refs/tags/}"
           NOTES=$(cat <<'EOF'
-          ## ForgeLlama Studio v2.3.0 — Video Pack Safetensors Fix & In-App Self-Updater
+          ## ForgeLlama Studio v2.3.1 — AI Prompt Enhancer Fix, Exact HEAD Download Probing & Live Render Status
 
-          ### What's Fixed & Added
-          - **Safetensors & Format-Aware Video Model Verification**: Fixed video model pack downloads failing when verifying `.safetensors` VAE and text encoder components (`wan2.2_vae.safetensors`, `ltx-2.3`, `minimax-h3`), and updated parallel range probing to use exact CDN `Content-Length` byte sizes.
-          - **Queue Deduplication & Inline Video Pack Controls**: Eliminated duplicate queued/failed download cards when clicking Download Pack, expanded queue drawer height, and added live inline progress, speed, error notices, and Pause/Retry/Cancel controls right inside Video Studio model cards.
-          - **Visible Version Indicator & 1-Click In-App Self-Updater**: Displays the running `v2.3.0` version in the top brand pill, sidebar footer, and Runtime tab, checks GitHub Releases automatically, verifies binary signatures (`MZ` / `ELF` / `Mach-O` + `--version`), and updates & restarts ForgeLlama Studio seamlessly in place without stopping your loaded `llama-server`.
-          - Includes all `v2.2.0` Native Local Video Studio capabilities (`FastWan 2.2 Turbo 5B`, `Wan 2.1 VACE 1.3B`, `Wan 2.2 Cinema 5B`, `LTX-2.3 Distilled 22B` Audio+Video, `MiniMax-H3 FL2VA`).
+          ### What's Fixed & Improved
+          - **Fixed AI Prompt Enhancer (`✨ Enhance with AI`)**: Unified the backend `/api/video/enhance-prompt` JSON payload (`enhanced` + `prompt`), added clean quote/`<think>` tag stripping, and added HTTP 400 fallback for endpoints that reject `chat_template_kwargs`.
+          - **Fixed HTTP `HEAD` Content-Length Probing & Truncated Video Files**: `probe_range_support` now parses the raw `Content-Length` / `x-linked-size` response headers on HTTP `HEAD` requests (fixing `reqwest::Response::content_length()` returning `0`), updated all 15 curated video pack components to exact Hugging Face byte sizes, and added exact completeness verification so truncated files are automatically flagged and repairable in 1 click without re-downloading valid shards.
+          - **Fixed "Starting video engine..." Stuck State & Low-VRAM Decode**: Added live 1s elapsed timer heartbeats (`started_at`), expanded `sd-cli` stage parsing (`Detected model family`, `Diffusion model weights`, `Encoding prompt`, `Denoising`, `Decoding`, `Encoding MP4`), added fast-failure SSE transition detection in the UI, and enabled `--temporal-tiling` on <=16 GB GPUs.
+          - Includes all `v2.3.0` In-App Self-Updater, Safetensors validation, and queue deduplication upgrades.
           EOF
           )
           if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then

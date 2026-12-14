@@ -1947,7 +1947,18 @@ async fn probe_range_support(
     }
     let resp = req.send().await.map_err(|e| e.to_string())?;
     if resp.status().is_success() {
-        let len = resp.content_length().unwrap_or(0);
+        let hdr_len = resp
+            .headers()
+            .get(reqwest::header::CONTENT_LENGTH)
+            .or_else(|| resp.headers().get("x-linked-size"))
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.trim().parse::<u64>().ok())
+            .unwrap_or(0);
+        let len = if hdr_len > 0 {
+            hdr_len
+        } else {
+            resp.content_length().unwrap_or(0)
+        };
         let ar = resp
             .headers()
             .get(reqwest::header::ACCEPT_RANGES)
@@ -2408,5 +2419,33 @@ mod tests {
         assert_eq!(jobs.len(), 1);
         assert_eq!(jobs[0].id, id3);
         assert_eq!(jobs[0].status, "queued");
+    }
+
+    #[tokio::test]
+    async fn test_probe_range_support_parses_head_content_length() {
+        let app = Router::new().route(
+            "/head-test.bin",
+            axum::routing::head(|| async {
+                Response::builder()
+                    .status(StatusCode::OK)
+                    .header(header::ACCEPT_RANGES, "bytes")
+                    .header(header::CONTENT_LENGTH, "1409400960")
+                    .body(Body::empty())
+                    .unwrap()
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let h = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let client = reqwest::Client::new();
+        let (ar, len) = probe_range_support(&client, &format!("http://{addr}/head-test.bin"), "")
+            .await
+            .unwrap();
+        assert!(ar);
+        assert_eq!(len, 1_409_400_960);
+        h.abort();
     }
 }

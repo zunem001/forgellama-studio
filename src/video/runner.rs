@@ -8,7 +8,7 @@ use std::collections::VecDeque;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 use tokio::sync::{broadcast, watch, RwLock};
@@ -118,6 +118,7 @@ pub struct VideoGalleryItem {
 #[derive(Default)]
 struct RunnerInner {
     state: VideoJobState,
+    started_at: Option<Instant>,
     child_pid: Option<u32>,
     cancel_tx: Option<watch::Sender<bool>>,
     log_ring: VecDeque<String>,
@@ -255,28 +256,41 @@ pub fn decode_data_url_image(data_url: &str) -> Result<(Vec<u8>, &'static str), 
 
 pub fn parse_sd_progress_line(line: &str) -> (Option<&'static str>, Option<(u32, u32)>) {
     let low = line.to_lowercase();
-    let stage = if low.contains("encode_prompt")
+    let stage = if low.contains("umt5")
+        || low.contains("t5xxl")
+        || low.contains("encode_prompt")
         || low.contains("encoding condition")
         || low.contains("tokenizing")
+        || low.contains("get_learned_condition")
     {
         Some("Encoding prompt…")
-    } else if low.contains("sampling") || low.contains("it/s") || low.contains("s/it") {
+    } else if low.contains("sampling")
+        || low.contains("it/s")
+        || low.contains("s/it")
+        || low.contains("denois")
+    {
         Some("Denoising frames…")
     } else if low.contains("decode_first_stage")
         || low.contains("decoding latent")
         || low.contains("vae decode")
+        || low.contains("decoding video")
     {
         Some("Decoding video frames…")
     } else if low.contains("save result video")
         || low.contains("encoding video")
         || low.contains("ffmpeg")
     {
-        Some("Encoding video…")
-    } else if low.contains("loading tensors")
+        Some("Encoding MP4 video…")
+    } else if low.contains("detected model family")
+        || low.contains("diffusion model weights")
+        || low.contains("initializing backend")
+        || low.contains("gguf v")
+        || low.contains("parse '")
+        || low.contains("loading tensors")
         || low.contains("loading model")
         || low.contains("loading weight")
     {
-        Some("Loading weights…")
+        Some("Loading model weights…")
     } else {
         None
     };
@@ -418,6 +432,7 @@ pub fn build_sd_cli_args(
     if low_vram {
         args.push("--vae-tile-size".into());
         args.push("256x256".into());
+        args.push("--temporal-tiling".into());
         args.push("--offload-to-cpu".into());
         if specs.has_gpu && !specs.unified_memory {
             args.push("--max-vram".into());
@@ -500,7 +515,14 @@ impl VideoRunner {
     }
 
     pub async fn job_state(&self) -> VideoJobState {
-        self.inner.read().await.state.clone()
+        let g = self.inner.read().await;
+        let mut st = g.state.clone();
+        if st.generating {
+            if let Some(t) = g.started_at {
+                st.elapsed_sec = round1(t.elapsed().as_secs_f64());
+            }
+        }
+        st
     }
 
     pub async fn gallery(&self) -> Vec<VideoGalleryItem> {
@@ -602,6 +624,7 @@ impl VideoRunner {
 
             let (cancel_tx, cancel_rx) = watch::channel(false);
             g.cancel_tx = Some(cancel_tx);
+            g.started_at = Some(Instant::now());
             g.log_ring.clear();
             g.state = VideoJobState {
                 generating: true,
@@ -793,43 +816,64 @@ impl VideoRunner {
 
         let mut step_started_at: Option<Instant> = None;
         let mut last_notify = Instant::now();
-        while let Some(line) = line_rx.recv().await {
-            let (stage_opt, steps_opt) = parse_sd_progress_line(&line);
-            let mut g = self.inner.write().await;
-            if g.log_ring.len() >= 180 {
-                g.log_ring.pop_front();
-            }
-            g.log_ring.push_back(line.clone());
-            g.state.log_tail = g.log_ring.iter().cloned().collect();
-            g.state.elapsed_sec = round1(start_inst.elapsed().as_secs_f64());
+        let mut heartbeat = tokio::time::interval(Duration::from_secs(1));
+        heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
-            if let Some(st_label) = stage_opt {
-                g.state.stage = st_label.to_string();
-            }
-            if let Some((cur, tot)) = steps_opt {
-                if step_started_at.is_none() && cur >= 1 {
-                    step_started_at = Some(Instant::now());
-                }
-                g.state.steps_done = cur;
-                g.state.steps_total = tot;
-                g.state.progress_pct = round1(15.0 + (cur as f64 / tot as f64) * 73.0);
-                if cur > 0 && cur < tot {
-                    if let Some(t0) = step_started_at {
-                        let sec_per_step = t0.elapsed().as_secs_f64() / cur as f64;
-                        g.state.eta_sec = Some(round1(sec_per_step * (tot - cur) as f64));
+        loop {
+            tokio::select! {
+                maybe_line = line_rx.recv() => {
+                    let Some(line) = maybe_line else { break };
+                    let (stage_opt, steps_opt) = parse_sd_progress_line(&line);
+                    let mut g = self.inner.write().await;
+                    if g.log_ring.len() >= 180 {
+                        g.log_ring.pop_front();
                     }
-                } else if cur == tot {
-                    g.state.eta_sec = Some(0.0);
+                    g.log_ring.push_back(line.clone());
+                    g.state.log_tail = g.log_ring.iter().cloned().collect();
+                    g.state.elapsed_sec = round1(start_inst.elapsed().as_secs_f64());
+
+                    if let Some(st_label) = stage_opt {
+                        g.state.stage = st_label.to_string();
+                    }
+                    if let Some((cur, tot)) = steps_opt {
+                        if step_started_at.is_none() && cur >= 1 {
+                            step_started_at = Some(Instant::now());
+                        }
+                        g.state.steps_done = cur;
+                        g.state.steps_total = tot;
+                        g.state.progress_pct = round1(15.0 + (cur as f64 / tot as f64) * 73.0);
+                        if cur > 0 && cur < tot {
+                            if let Some(t0) = step_started_at {
+                                let sec_per_step = t0.elapsed().as_secs_f64() / cur as f64;
+                                g.state.eta_sec = Some(round1(sec_per_step * (tot - cur) as f64));
+                            }
+                        } else if cur == tot {
+                            g.state.eta_sec = Some(0.0);
+                        }
+                    } else if g.state.stage.starts_with("Loading model") {
+                        g.state.progress_pct = round1(g.state.progress_pct.max(6.0));
+                    } else if g.state.stage.starts_with("Encoding prompt") {
+                        g.state.progress_pct = round1(g.state.progress_pct.max(12.0));
+                    } else if g.state.stage.starts_with("Decoding") {
+                        g.state.progress_pct = round1(g.state.progress_pct.max(91.0));
+                    } else if g.state.stage.starts_with("Encoding MP4") || g.state.stage.starts_with("Encoding video") {
+                        g.state.progress_pct = round1(g.state.progress_pct.max(96.0));
+                    }
+                    drop(g);
+                    if last_notify.elapsed().as_millis() >= 250 {
+                        last_notify = Instant::now();
+                        let _ = notify_tx.send(());
+                    }
                 }
-            } else if g.state.stage.starts_with("Decoding") {
-                g.state.progress_pct = round1(g.state.progress_pct.max(91.0));
-            } else if g.state.stage.starts_with("Encoding video") {
-                g.state.progress_pct = round1(g.state.progress_pct.max(96.0));
-            }
-            drop(g);
-            if last_notify.elapsed().as_millis() >= 250 {
-                last_notify = Instant::now();
-                let _ = notify_tx.send(());
+                _ = heartbeat.tick() => {
+                    {
+                        let mut g = self.inner.write().await;
+                        if g.state.generating {
+                            g.state.elapsed_sec = round1(start_inst.elapsed().as_secs_f64());
+                        }
+                    }
+                    let _ = notify_tx.send(());
+                }
             }
         }
 
@@ -840,6 +884,7 @@ impl VideoRunner {
         if was_cancelled {
             let _ = fs::remove_file(&out_path);
             let mut g = self.inner.write().await;
+            g.started_at = None;
             g.child_pid = None;
             g.cancel_tx = None;
             g.state.generating = false;
@@ -852,17 +897,28 @@ impl VideoRunner {
 
         let exit_ok = status.map(|s| s.success()).unwrap_or(false);
         if !exit_ok || !out_path.is_file() || out_path.metadata().map(|m| m.len() < 1024).unwrap_or(true) {
-            let err_hint = {
+            let raw_hint = {
                 let g = self.inner.read().await;
                 g.log_ring
                     .iter()
                     .rev()
                     .find(|l| {
                         let low = l.to_lowercase();
-                        low.contains("error") || low.contains("out of memory") || low.contains("failed")
+                        low.contains("[e]")
+                            || low.contains("extends beyond")
+                            || low.contains("cannot load")
+                            || low.contains("cudamalloc")
+                            || low.contains("error")
+                            || low.contains("out of memory")
+                            || low.contains("failed")
                     })
                     .cloned()
-                    .unwrap_or_else(|| "Video generation failed inside sd-cli. Check log tail for details.".into())
+                    .unwrap_or_else(|| "Video generation failed inside sd-cli. Check Live engine output for details.".into())
+            };
+            let err_hint = if raw_hint.to_lowercase().contains("extends beyond") {
+                format!("Incomplete/truncated model file detected — open Video Models and click Download Pack to repair it. Detail: {raw_hint}")
+            } else {
+                raw_hint
             };
             let _ = fs::remove_file(&out_path);
             self.finish_err(&err_hint, paused_llm, &notify_tx, on_finish)
@@ -913,6 +969,7 @@ impl VideoRunner {
 
         {
             let mut g = self.inner.write().await;
+            g.started_at = None;
             g.child_pid = None;
             g.cancel_tx = None;
             g.state.generating = false;
@@ -938,6 +995,7 @@ impl VideoRunner {
         F: FnOnce(bool),
     {
         let mut g = self.inner.write().await;
+        g.started_at = None;
         g.child_pid = None;
         g.cancel_tx = None;
         g.state.generating = false;
@@ -1048,5 +1106,11 @@ mod tests {
         let (st, steps) = parse_sd_progress_line("  |====>   | 3/20 - 1.45s/it");
         assert_eq!(st, Some("Denoising frames…"));
         assert_eq!(steps, Some((3, 20)));
+
+        let (st2, _) = parse_sd_progress_line("[I] Detected model family: Wan 2.2 TI2V (FastWan2.2-TI2V-5B-q6_k.gguf)");
+        assert_eq!(st2, Some("Loading model weights…"));
+
+        let (st3, _) = parse_sd_progress_line("[I] Diffusion model weights: 4017.12 MiB");
+        assert_eq!(st3, Some("Loading model weights…"));
     }
 }

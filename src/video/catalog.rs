@@ -190,7 +190,7 @@ pub fn curated_packs() -> Vec<VideoPack> {
                     repo_id: "Comfy-Org/Wan_2.2_ComfyUI_Repackaged".into(),
                     repo_path: "split_files/vae/wan2.2_vae.safetensors".into(),
                     save_rel_path: "shared/wan2.2_vae.safetensors".into(),
-                    size_bytes: 1_406_601_728,
+                    size_bytes: 1_409_400_960,
                     required: true,
                 },
                 VideoPackFile {
@@ -198,7 +198,7 @@ pub fn curated_packs() -> Vec<VideoPack> {
                     repo_id: "city96/umt5-xxl-encoder-gguf".into(),
                     repo_path: "umt5-xxl-encoder-Q5_K_M.gguf".into(),
                     save_rel_path: "shared/umt5-xxl-encoder-Q5_K_M.gguf".into(),
-                    size_bytes: 4_144_643_072,
+                    size_bytes: 4_145_878_880,
                     required: true,
                 },
             ],
@@ -239,7 +239,7 @@ pub fn curated_packs() -> Vec<VideoPack> {
                     repo_id: "calcuis/wan-1.3b-gguf".into(),
                     repo_path: "wan2.1-v2-vace-1.3b-q5_0.gguf".into(),
                     save_rel_path: "wan21-vace-1.3b/wan2.1-v2-vace-1.3b-q5_0.gguf".into(),
-                    size_bytes: 1_610_612_736,
+                    size_bytes: 1_613_209_376,
                     required: true,
                 },
                 VideoPackFile {
@@ -247,7 +247,7 @@ pub fn curated_packs() -> Vec<VideoPack> {
                     repo_id: "Comfy-Org/Wan_2.1_ComfyUI_repackaged".into(),
                     repo_path: "split_files/vae/wan_2.1_vae.safetensors".into(),
                     save_rel_path: "shared/wan_2.1_vae.safetensors".into(),
-                    size_bytes: 257_698_038,
+                    size_bytes: 253_815_318,
                     required: true,
                 },
                 VideoPackFile {
@@ -255,7 +255,7 @@ pub fn curated_packs() -> Vec<VideoPack> {
                     repo_id: "city96/umt5-xxl-encoder-gguf".into(),
                     repo_path: "umt5-xxl-encoder-Q5_K_M.gguf".into(),
                     save_rel_path: "shared/umt5-xxl-encoder-Q5_K_M.gguf".into(),
-                    size_bytes: 4_144_643_072,
+                    size_bytes: 4_145_878_880,
                     required: true,
                 },
             ],
@@ -296,7 +296,7 @@ pub fn curated_packs() -> Vec<VideoPack> {
                     repo_id: "QuantStack/Wan2.2-TI2V-5B-GGUF".into(),
                     repo_path: "Wan2.2-TI2V-5B-Q5_K_M.gguf".into(),
                     save_rel_path: "wan22-ti2v-5b/Wan2.2-TI2V-5B-Q5_K_M.gguf".into(),
-                    size_bytes: 3_811_783_475,
+                    size_bytes: 3_810_603_360,
                     required: true,
                 },
                 VideoPackFile {
@@ -304,7 +304,7 @@ pub fn curated_packs() -> Vec<VideoPack> {
                     repo_id: "Comfy-Org/Wan_2.2_ComfyUI_Repackaged".into(),
                     repo_path: "split_files/vae/wan2.2_vae.safetensors".into(),
                     save_rel_path: "shared/wan2.2_vae.safetensors".into(),
-                    size_bytes: 1_406_601_728,
+                    size_bytes: 1_409_400_960,
                     required: true,
                 },
                 VideoPackFile {
@@ -312,7 +312,7 @@ pub fn curated_packs() -> Vec<VideoPack> {
                     repo_id: "city96/umt5-xxl-encoder-gguf".into(),
                     repo_path: "umt5-xxl-encoder-Q5_K_M.gguf".into(),
                     save_rel_path: "shared/umt5-xxl-encoder-Q5_K_M.gguf".into(),
-                    size_bytes: 4_144_643_072,
+                    size_bytes: 4_145_878_880,
                     required: true,
                 },
             ],
@@ -353,7 +353,7 @@ pub fn curated_packs() -> Vec<VideoPack> {
                     repo_id: "unsloth/LTX-2.3-GGUF".into(),
                     repo_path: "distilled-1.1/ltx-2.3-22b-distilled-1.1-Q4_K_M.gguf".into(),
                     save_rel_path: "ltx23-distilled/ltx-2.3-22b-distilled-1.1-Q4_K_M.gguf".into(),
-                    size_bytes: 14_194_868_224,
+                    size_bytes: 14_194_441_248,
                     required: true,
                 },
                 VideoPackFile {
@@ -361,7 +361,7 @@ pub fn curated_packs() -> Vec<VideoPack> {
                     repo_id: "unsloth/gemma-3-12b-it-GGUF".into(),
                     repo_path: "gemma-3-12b-it-Q4_K_M.gguf".into(),
                     save_rel_path: "shared/gemma-3-12b-it-Q4_K_M.gguf".into(),
-                    size_bytes: 7_301_444_403,
+                    size_bytes: 7_300_778_336,
                     required: true,
                 },
                 VideoPackFile {
@@ -426,7 +426,7 @@ pub fn curated_packs() -> Vec<VideoPack> {
                     repo_id: "leejet/MiniMax-H3-GGUF".into(),
                     repo_path: "minimax_h3_fl2va_pruned-Q4_K_M.gguf".into(),
                     save_rel_path: "minimax-h3/minimax_h3_fl2va_pruned-Q4_K_M.gguf".into(),
-                    size_bytes: 11_424_613_007,
+                    size_bytes: 11_420_663_904,
                     required: true,
                 },
                 VideoPackFile {
@@ -434,7 +434,7 @@ pub fn curated_packs() -> Vec<VideoPack> {
                     repo_id: "PrunaAI/P-H3-Image-Comfy".into(),
                     repo_path: "text_encoders/p-h3-image_text_encoder_int8_convrot.safetensors".into(),
                     save_rel_path: "minimax-h3/p-h3-image_text_encoder_int8_convrot.safetensors".into(),
-                    size_bytes: 5_121_748_500,
+                    size_bytes: 5_120_870_504,
                     required: true,
                 },
                 VideoPackFile {
@@ -442,7 +442,7 @@ pub fn curated_packs() -> Vec<VideoPack> {
                     repo_id: "Comfy-Org/MiniMax-H3".into(),
                     repo_path: "vae/minimax_h3_video_vae_int8_convrot.safetensors".into(),
                     save_rel_path: "minimax-h3/minimax_h3_video_vae_int8_convrot.safetensors".into(),
-                    size_bytes: 2_813_203_579,
+                    size_bytes: 2_811_065_184,
                     required: true,
                 },
                 VideoPackFile {
@@ -450,7 +450,7 @@ pub fn curated_packs() -> Vec<VideoPack> {
                     repo_id: "Comfy-Org/MiniMax-H3".into(),
                     repo_path: "vae/minimax_h3_audio_vae_fp32.safetensors".into(),
                     save_rel_path: "minimax-h3/minimax_h3_audio_vae_fp32.safetensors".into(),
-                    size_bytes: 601_295_421,
+                    size_bytes: 605_254_808,
                     required: false,
                 },
             ],
@@ -492,6 +492,16 @@ pub fn resolve_dimensions(aspect: &str, quality: &str, pack: &VideoPack, _specs:
     )
 }
 
+pub fn is_pack_file_complete(path: &Path, expected_size: u64) -> bool {
+    let Ok(meta) = path.metadata() else {
+        return false;
+    };
+    if !path.is_file() || meta.len() <= 1024 {
+        return false;
+    }
+    expected_size == 0 || meta.len() == expected_size
+}
+
 pub fn resolve_pack_paths(model_dir: &str, pack_id: &str) -> Result<ResolvedPackPaths, String> {
     let Some(pack) = find_pack(pack_id) else {
         return Err(format!("Unknown video model pack: {pack_id}"));
@@ -505,10 +515,16 @@ pub fn resolve_pack_paths(model_dir: &str, pack_id: &str) -> Result<ResolvedPack
 
     for f in &pack.files {
         let p = pack_file_abs_path(model_dir, &f.save_rel_path);
-        let exists = p.is_file() && p.metadata().map(|m| m.len() > 1024).unwrap_or(false);
         let p_str = p.to_string_lossy().into_owned();
-        if !exists {
+        if !is_pack_file_complete(&p, f.size_bytes) {
             if f.required {
+                if p.is_file() {
+                    let cur = p.metadata().map(|m| m.len()).unwrap_or(0);
+                    return Err(format!(
+                        "Incomplete/truncated model file '{}' ({} bytes, expected {}). Open Video Models and click Download Pack on '{}' to repair it.",
+                        f.repo_path, cur, f.size_bytes, pack.name
+                    ));
+                }
                 return Err(format!(
                     "Missing required model component '{}'. Download '{}' in Video Models first.",
                     f.repo_path, pack.name
@@ -643,7 +659,7 @@ where
     for p in &packs {
         for f in &p.files {
             let abs = pack_file_abs_path(model_dir, &f.save_rel_path);
-            if abs.is_file() && abs.metadata().map(|m| m.len() > 1024).unwrap_or(false) {
+            if is_pack_file_complete(&abs, f.size_bytes) {
                 seen_installed_paths.insert(f.save_rel_path.clone());
             }
         }
@@ -660,7 +676,7 @@ where
         for f in &p.files {
             total_bytes += f.size_bytes;
             let abs = pack_file_abs_path(model_dir, &f.save_rel_path);
-            let installed = abs.is_file() && abs.metadata().map(|m| m.len() > 1024).unwrap_or(false);
+            let installed = is_pack_file_complete(&abs, f.size_bytes);
             let abs_s = abs.to_string_lossy();
             let active = is_part_active(&abs_s);
             if active {
@@ -789,5 +805,14 @@ mod tests {
         assert_eq!(best.fit, "fast");
         assert!(evaluated.iter().any(|p| p.id == "ltx23-distilled" && p.supports_audio));
         assert!(evaluated.iter().any(|p| p.id == "minimax-h3" && p.supports_end_frame));
+    }
+
+    #[test]
+    fn test_is_pack_file_complete_rejects_truncated() {
+        let td = tempfile::tempdir().unwrap();
+        let fpath = td.path().join("vae.safetensors");
+        std::fs::write(&fpath, vec![0u8; 2048]).unwrap();
+        assert!(is_pack_file_complete(&fpath, 2048));
+        assert!(!is_pack_file_complete(&fpath, 4096));
     }
 }

@@ -34,6 +34,8 @@ pub struct VideoCompactSummary {
     pub progress_pct: f64,
     pub steps_done: u32,
     pub steps_total: u32,
+    pub elapsed_sec: f64,
+    pub has_error: bool,
     pub gallery_count: usize,
 }
 
@@ -94,6 +96,8 @@ impl VideoManager {
             progress_pct: job.progress_pct,
             steps_done: job.steps_done,
             steps_total: job.steps_total,
+            elapsed_sec: job.elapsed_sec,
+            has_error: !job.error.is_empty(),
             gallery_count: gallery.len(),
         }
     }

@@ -25,7 +25,7 @@ use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio::sync::{broadcast, Mutex, RwLock};
 use tower_http::compression::CompressionLayer;
 
-pub const APP_VERSION: &str = "2.3.0";
+pub const APP_VERSION: &str = "2.3.1";
 
 pub struct App {
     pub data_dir: String,
@@ -2384,8 +2384,7 @@ async fn handle_video_pack_download(
         }
         let dest = video::catalog::pack_file_abs_path(&cfg.model_dir, &f.save_rel_path);
         let dest_s = dest.to_string_lossy().into_owned();
-        let already = dest.is_file()
-            && dest.metadata().map(|m| m.len() > 1024).unwrap_or(false)
+        let already = video::catalog::is_pack_file_complete(&dest, f.size_bytes)
             && hf::verify_downloaded_model_file(&dest_s, &dest_s).is_ok();
         if already {
             continue;
@@ -2552,8 +2551,9 @@ async fn handle_video_enhance_prompt(
     let sys = format!(
         "You are an expert AI video director. Rewrite the user's short idea into ONE cohesive, detailed, filmable 45-85 word prompt for a local video diffusion model. {mode_note}{audio_note} Output ONLY the refined prompt text with no quotes, no headings, and no reasoning commentary."
     );
+    let model_str = if model_name.is_empty() { "local" } else { model_name.as_str() };
     let body = json!({
-        "model": if model_name.is_empty() { "local" } else { &model_name },
+        "model": model_str,
         "messages": [
             { "role": "system", "content": sys },
             { "role": "user", "content": raw }
@@ -2563,14 +2563,37 @@ async fn handle_video_enhance_prompt(
         "chat_template_kwargs": { "enable_thinking": false }
     });
 
-    match app
+    let mut resp_res = app
         .http_client
         .post(&target_url)
         .timeout(Duration::from_secs(45))
         .json(&body)
         .send()
-        .await
-    {
+        .await;
+
+    // Fallback without chat_template_kwargs if the endpoint rejects custom template kwargs with HTTP 400
+    if let Ok(ref r) = resp_res {
+        if r.status() == StatusCode::BAD_REQUEST {
+            let plain_body = json!({
+                "model": model_str,
+                "messages": [
+                    { "role": "system", "content": sys },
+                    { "role": "user", "content": raw }
+                ],
+                "max_tokens": 240,
+                "temperature": 0.7
+            });
+            resp_res = app
+                .http_client
+                .post(&target_url)
+                .timeout(Duration::from_secs(45))
+                .json(&plain_body)
+                .send()
+                .await;
+        }
+    }
+
+    match resp_res {
         Ok(resp) if resp.status().is_success() => {
             if let Ok(val) = resp.json::<Value>().await {
                 let mut text = val["choices"][0]["message"]["content"]
@@ -2581,8 +2604,12 @@ async fn handle_video_enhance_prompt(
                 if let Some(end_think) = text.rfind("</think>") {
                     text = text[end_think + 8..].trim().to_string();
                 }
+                text = text
+                    .trim_matches(|c| c == '"' || c == '\'')
+                    .trim()
+                    .to_string();
                 if !text.is_empty() {
-                    return Json(json!({ "ok": true, "prompt": text })).into_response();
+                    return Json(json!({ "ok": true, "enhanced": text, "prompt": text })).into_response();
                 }
             }
             (
