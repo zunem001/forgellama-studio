@@ -15,6 +15,7 @@ mod platform;
 mod qrcode;
 mod server;
 mod telemetry;
+mod video;
 
 use server::{App, APP_VERSION};
 use std::sync::Arc;

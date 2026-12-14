@@ -55,6 +55,20 @@
     chatImages: [],
     chatPinnedToBottom: true,
     cmdOpen: false,
+    videoData: null,
+    videoTab: "create",
+    videoMode: "t2v",
+    videoAspect: "16:9",
+    videoQuality: "fast",
+    videoDuration: 3,
+    videoSelectedPackId: "",
+    videoInitDataUrl: "",
+    videoEndDataUrl: "",
+    videoCurrentFile: "",
+    videoWasGenerating: false,
+    videoLastGalleryCount: -1,
+    videoLastFetchAt: 0,
+    videoPollInFlight: false,
     cmdIndex: 0,
     cmdItems: []
   };
@@ -559,6 +573,15 @@
     renderAlertStrip(s, effectiveStatus);
     renderEngineStrip(s);
     if (state.activeView === "config") updateSaveStatePill();
+    const vid = s.video || {};
+    const dotVid = $("dotVideoLive");
+    if (dotVid) dotVid.classList.toggle("hidden", !(vid.generating || vid.engineInstalling));
+    if (state.activeView === "video" && (vid.generating || vid.engineInstalling || vid.galleryCount !== state.videoLastGalleryCount)) {
+      const now = Date.now();
+      if (!state.videoPollInFlight && now - state.videoLastFetchAt > 850) {
+        loadVideoStatus();
+      }
+    }
     const speed = s.tokensPerSec || state.clientTps;
     const showSpeed = speed > 0 && (effectiveStatus === "ready" || effectiveStatus === "generating");
     $("compactSpeed").classList.toggle("hidden", !showSpeed);
@@ -1211,6 +1234,7 @@
         await loadLocalModels();
         await loadConfig({ preserveDirty: true });
         if (state.hfSelectedRepo) loadHfRepo(state.hfSelectedRepo);
+        if (state.videoData || state.activeView === "video") loadVideoStatus();
       }
     } catch {}
   }
@@ -3743,6 +3767,7 @@ curl ${origin}/v1/messages \\
       loadLocalModels();
     }
     if (view === "engine") loadEngineStatus();
+    if (view === "video") loadVideoStatus();
     if (view === "cloud-gpu") renderCloudGPU(state.cloudGPU);
     if (view === "api") return loadGatewayStatus();
     if (view === "config") {
@@ -4006,8 +4031,10 @@ curl ${origin}/v1/messages \\
       { title: ["online", "downloading", "starting"].includes(state.status?.gateway?.tunnelState) ? "Stop HTTPS tunnel" : "Start HTTPS tunnel", sub: "Expose authenticated /v1 API & Mobile Chat worldwide via Cloudflare Tunnel", cat: "Cloud", run: async () => { if (await switchView("api")) toggleGatewayTunnel(); } },
       { title: "Pair a device", sub: "Open instant mobile Pocket Cloud Chat pairing QR code", cat: "Cloud", run: async () => { if (await switchView("api")) openQrModal(getActiveGatewayOrigin(), getActiveGatewayScopeLabel(), getSelectedGatewayKey()); } },
       { title: "Copy OpenAI API Endpoint", sub: $("endpointText").dataset.full || "http://127.0.0.1:9931/v1", cat: "API", kbd: "C", run: () => copyText($("endpointText").dataset.full, "API endpoint copied") },
+      { title: "Open Video Studio", sub: "Generate local AI videos with FastWan 2.2, Wan 2.1, LTX-2.3 & MiniMax-H3", cat: "Studio", kbd: "0", run: () => { switchView("video"); } },
       { title: "Check runtime", sub: "Verify llama.cpp, CUDA/cudart, Adreno OpenCL, Metal or Vulkan libraries", cat: "Engine", run: () => { switchView("engine"); } },
-      { title: "Open model folder", sub: (state.config && state.config.modelDir) || "Open local GGUF folder", cat: "Files", run: () => apiFetch("/api/open-folder", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ target: "models" }) }, true).catch(() => {}) }
+      { title: "Open model folder", sub: (state.config && state.config.modelDir) || "Open local GGUF folder", cat: "Files", run: () => apiFetch("/api/open-folder", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ target: "models" }) }, true).catch(() => {}) },
+      { title: "Open generated videos folder", sub: "Open saved local AI video clips in Explorer / Finder", cat: "Files", run: () => apiFetch("/api/open-folder", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ target: "videos" }) }, true).catch(() => {}) }
     ];
 
     state.presets.filter((p) => p.available !== false).forEach((p) => {
@@ -4229,7 +4256,7 @@ curl ${origin}/v1/messages \\
   if ($("btnOpenRemoteChat")) $("btnOpenRemoteChat").onclick = () => { if (state.qrPairingUrl) window.open(state.qrPairingUrl, "_blank", "noopener"); };
 
   // Keyboard shortcuts
-  const VIEW_KEYS = ["overview", "advisor", "hub", "local", "engine", "config", "api", "console", "cloud-gpu"];
+  const VIEW_KEYS = ["overview", "advisor", "hub", "local", "engine", "config", "api", "console", "cloud-gpu", "video"];
   document.addEventListener("keydown", (e) => {
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
       e.preventDefault();
@@ -4266,6 +4293,7 @@ curl ${origin}/v1/messages \\
     else if (k === "o") { e.preventDefault(); apiFetch("/api/open-chat", { method: "POST" }, true).catch(() => {}); }
     else if (k === "c") { e.preventDefault(); copyText($("endpointText").dataset.full, "API endpoint copied"); }
     else if (k === "m" || k === "z") { e.preventDefault(); toggleMetrics(); }
+    else if (k === "0") { switchView("video"); }
     else if (k >= "1" && k <= "9") { switchView(VIEW_KEYS[parseInt(k, 10) - 1]); }
   });
 
@@ -4289,5 +4317,919 @@ curl ${origin}/v1/messages \\
     if (hasActive || state.sawActiveDownload || state.activeView === "hub") pollDownloads();
     if (state.activeView === "engine" && state.status?.engine?.installing) loadEngineStatus();
     if (state.activeView === "api") loadGatewayStatus();
+    if (state.activeView === "video" && (state.status?.video?.generating || state.status?.video?.engineInstalling || state.videoData?.packs?.some((p) => p.downloading))) {
+      loadVideoStatus();
+    }
   }, 1500);
+
+  /* ==================== VIDEO STUDIO ==================== */
+  function snapVideoDim(val, mult) {
+    const m = Math.max(8, mult || 16);
+    const rounded = Math.floor((val + Math.floor(m / 2)) / m) * m;
+    return Math.max(m * 4, rounded);
+  }
+
+  function snapVideoFrames(requested, pack) {
+    const step = Math.max(1, (pack && pack.frameStep) || 4);
+    const off = (pack && pack.frameOffset != null) ? pack.frameOffset : 1;
+    const clamped = Math.max(off + step, requested);
+    const k = Math.floor((clamped - off + Math.floor(step / 2)) / step);
+    return Math.max(off + step, off + k * step);
+  }
+
+  function resolveVideoDimensions(aspect, quality, pack) {
+    const hd = quality === "hd" || quality === "720p";
+    const defW = (pack && pack.defaultWidth) || 832;
+    const defH = (pack && pack.defaultHeight) || 480;
+    let rawW = defW;
+    let rawH = defH;
+    if (aspect === "9:16") {
+      rawW = hd ? 720 : 480;
+      rawH = hd ? 1280 : 832;
+    } else if (aspect === "1:1") {
+      rawW = hd ? 768 : 512;
+      rawH = hd ? 768 : 512;
+    } else {
+      rawW = hd ? 1280 : defW;
+      rawH = hd ? 720 : defH;
+    }
+    const mult = (pack && pack.sizeMultiple) || 16;
+    return [snapVideoDim(rawW, mult), snapVideoDim(rawH, mult)];
+  }
+
+  function getSelectedVideoPack() {
+    const packs = (state.videoData && state.videoData.packs) || [];
+    if (!packs.length) return null;
+    if (state.videoSelectedPackId) {
+      const found = packs.find((p) => p.id === state.videoSelectedPackId);
+      if (found) return found;
+    }
+    return packs.find((p) => p.installed) || packs.find((p) => p.isBestPick) || packs[0];
+  }
+
+  function setVideoTab(tab) {
+    state.videoTab = tab;
+    document.querySelectorAll("#vidSubTabs .seg").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.vidtab === tab);
+    });
+    const map = { create: "vidTabCreate", models: "vidTabModels", gallery: "vidTabGallery" };
+    Object.keys(map).forEach((k) => {
+      const el = $(map[k]);
+      if (el) el.classList.toggle("active", k === tab);
+    });
+  }
+
+  function setVideoMode(mode) {
+    const pack = getSelectedVideoPack();
+    let m = mode || "t2v";
+    if (m === "flf2v" && pack && !pack.supportsEndFrame) {
+      m = pack.supportsI2v ? "i2v" : "t2v";
+    } else if (m === "i2v" && pack && !pack.supportsI2v) {
+      m = "t2v";
+    }
+    state.videoMode = m;
+    document.querySelectorAll("#vidModeSeg .seg").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.vidmode === m);
+    });
+    const row = $("vidFramesRow");
+    const endBox = $("vidEndBox");
+    if (row) row.classList.toggle("hidden", m === "t2v");
+    if (endBox) endBox.classList.toggle("hidden", m !== "flf2v");
+  }
+
+  function syncVideoVariantSelect(sel, variants, currentId) {
+    if (!sel || !Array.isArray(variants) || !variants.length) return;
+    const prev = sel.value;
+    const sig = variants.map((v) => `${v.id}:${v.compatible}:${v.recommended}`).join("|");
+    if (sel.dataset.sig !== sig) {
+      sel.dataset.sig = sig;
+      sel.innerHTML = variants.map((v) => {
+        const mark = v.recommended ? "★ " : (v.compatible ? "" : "⚠ ");
+        const mb = v.totalMB ? ` (~${Math.round(v.totalMB)} MB)` : "";
+        return `<option value="${escHtml(v.id)}">${escHtml(mark + v.name + mb)}</option>`;
+      }).join("");
+    }
+    if (prev && variants.some((v) => v.id === prev)) {
+      sel.value = prev;
+    } else if (currentId && variants.some((v) => v.id === currentId)) {
+      sel.value = currentId;
+    } else {
+      const rec = variants.find((v) => v.recommended) || variants[0];
+      if (rec) sel.value = rec.id;
+    }
+  }
+
+  async function loadVideoStatus() {
+    if (state.videoPollInFlight) return;
+    state.videoPollInFlight = true;
+    state.videoLastFetchAt = Date.now();
+    try {
+      const r = await apiFetch("/api/video/status", { cache: "no-store" }, false);
+      if (!r.ok) return;
+      const data = await r.json();
+      state.videoData = data;
+      state.videoLastGalleryCount = Array.isArray(data.gallery) ? data.gallery.length : 0;
+      renderVideoStudio(data);
+    } catch {} finally {
+      state.videoPollInFlight = false;
+    }
+  }
+
+  function renderVideoEngine(data) {
+    const eng = (data && data.engine) || {};
+    const ffPill = $("vidFfmpegPill");
+    if (ffPill) {
+      if (eng.ffmpegFound) {
+        setText(ffPill, "✓ FFmpeg Ready");
+        ffPill.className = "pill fit-gpu";
+      } else {
+        setText(ffPill, "⚠ FFmpeg missing");
+        ffPill.className = "pill partial";
+      }
+    }
+
+    const engPill = $("vidEnginePill");
+    if (engPill) {
+      if (eng.installing) {
+        setText(engPill, `⏳ Installing ${Math.round(eng.progressPct || 0)}%`);
+        engPill.className = "pill partial";
+      } else if (eng.cudartMissing) {
+        setText(engPill, "⚠ CUDA DLLs Needed");
+        engPill.className = "pill fit-large";
+      } else if (eng.installed) {
+        setText(engPill, `✓ ${eng.variant || "Video Runtime Ready"}`);
+        engPill.className = "pill fit-gpu";
+      } else {
+        setText(engPill, "Runtime Not Installed");
+        engPill.className = "pill draft";
+      }
+    }
+
+    syncVideoVariantSelect($("vidEngineVariant"), eng.variants || [], eng.variant);
+    syncVideoVariantSelect($("vidEngModelVariant"), eng.variants || [], eng.variant);
+
+    const banner = $("vidEngineBanner");
+    if (banner) {
+      const needBanner = !eng.installed || !!eng.installing || !!eng.cudartMissing;
+      banner.classList.toggle("hidden", !needBanner);
+    }
+
+    const progWrap = $("vidEngProgWrap");
+    if (progWrap) {
+      progWrap.classList.toggle("hidden", !eng.installing);
+      if (eng.installing) {
+        const pct = Math.max(2, Math.min(100, eng.progressPct || 0));
+        setText($("vidEngProgStage"), eng.stage || "Downloading video runtime…");
+        const spd = eng.speedMBps > 0 ? ` · ${Number(eng.speedMBps).toFixed(1)} MB/s` : "";
+        const mb = eng.totalMB > 0 ? `${Number(eng.downloadedMB || 0).toFixed(0)}/${Number(eng.totalMB).toFixed(0)} MB` : "";
+        setText($("vidEngProgPct"), `${Math.round(pct)}%${mb ? " (" + mb + ")" : ""}${spd}`);
+        const fill = $("vidEngProgFill");
+        if (fill) fill.style.width = `${pct}%`;
+      }
+    }
+
+    const btnInst = $("btnInstallVideoEngine");
+    const btnCanc = $("btnCancelVideoEngine");
+    const btnModInst = $("btnVidInstallOrUpdate");
+    if (btnInst) {
+      btnInst.disabled = !!eng.installing;
+      if (eng.installing) {
+        setText(btnInst, "Installing…");
+      } else if (eng.cudartMissing) {
+        setText(btnInst, "Repair CUDA Runtime");
+      } else {
+        setText(btnInst, "Install Video Runtime");
+      }
+    }
+    if (btnCanc) btnCanc.classList.toggle("hidden", !eng.installing);
+    if (btnModInst) {
+      btnModInst.disabled = !!eng.installing;
+      setText(btnModInst, eng.installing ? "Installing…" : (eng.installed ? "Reinstall / Update Engine" : "Install Video Runtime"));
+    }
+
+    if (eng.cudartMissing) {
+      setText($("vidEngineTitle"), "Repair NVIDIA CUDA Runtime DLLs (cudart-sd) for stable-diffusion.cpp");
+      setText($("vidEngineDesc"), eng.error || "sd-cli was found, but CUDA runtime libraries (cudart64 / cublas64) need to be paired into video-engine.");
+    } else if (eng.error && !eng.installing) {
+      setText($("vidEngineTitle"), "Video Engine Setup Needs Attention");
+      setText($("vidEngineDesc"), eng.error);
+    } else {
+      setText($("vidEngineTitle"), `Install stable-diffusion.cpp (${eng.releaseTag || "latest"}) for native local video`);
+      setText($("vidEngineDesc"), "Automatically downloads sd-cli + matching GPU compute DLLs with zero Python setup. Recommended build pre-selected.");
+    }
+
+    const tag = $("vidEngCardTag");
+    const desc = $("vidEngCardDesc");
+    if (tag) {
+      if (eng.installing) {
+        setText(tag, `Installing ${Math.round(eng.progressPct || 0)}%`);
+        tag.className = "pill partial";
+      } else if (eng.cudartMissing) {
+        setText(tag, "CUDA DLLs Missing");
+        tag.className = "pill fit-large";
+      } else if (eng.installed) {
+        setText(tag, `✓ Installed (${eng.installedTag || eng.variant})`);
+        tag.className = "pill fit-gpu";
+      } else {
+        setText(tag, "Not Installed");
+        tag.className = "pill partial";
+      }
+    }
+    if (desc) {
+      const ffTxt = eng.ffmpegFound
+        ? `FFmpeg detected (${eng.ffmpegPath || "on PATH"}) for crisp H.264 MP4 encoding.`
+        : "FFmpeg not found on PATH — winget install Gyan.FFmpeg enables MP4 (falls back to WebM/AVI otherwise).";
+      setText(desc, eng.installed ? `${eng.binPath} · ${ffTxt}` : ffTxt);
+    }
+  }
+
+  function updateVideoSpecPreview() {
+    const el = $("vidSpecPreview");
+    if (!el) return;
+    const pack = getSelectedVideoPack();
+    if (!pack) {
+      setText(el, "Select or download a Video Model Pack to configure resolution & frame schedule");
+      return;
+    }
+    const [w, h] = resolveVideoDimensions(state.videoAspect, state.videoQuality, pack);
+    const fps = pack.fixedFps || pack.defaultFps || 16;
+    const off = pack.frameOffset != null ? pack.frameOffset : 1;
+    const reqFrames = Math.max(5, Math.round((state.videoDuration || 3) * fps) + off);
+    const frames = snapVideoFrames(reqFrames, pack);
+    const approxSec = Math.max(0.5, (frames - off) / fps).toFixed(1);
+    const stepsInput = $("vidSteps");
+    const customSteps = stepsInput && stepsInput.value ? parseInt(stepsInput.value, 10) : 0;
+    const steps = (customSteps > 0 ? customSteps : pack.steps) || 20;
+    const audioOn = pack.supportsAudio && $("vidAudioChk") && $("vidAudioChk").checked;
+    setText(
+      el,
+      `${w}×${h} · ${frames} frames (~${approxSec}s) @ ${fps} fps · ${steps} steps${audioOn ? " · 🔊 Stereo Audio" : ""}`
+    );
+  }
+
+  function renderVideoCreate(data) {
+    const packs = (data && data.packs) || [];
+    const sel = $("vidPackSelect");
+    const installedCount = packs.filter((p) => p.installed).length;
+    setText($("vidModelsBadge"), `${installedCount}/${packs.length}`);
+    setText($("vidGalleryBadge"), String((data && data.gallery && data.gallery.length) || 0));
+
+    if (!state.videoSelectedPackId && packs.length) {
+      const pick = packs.find((p) => p.installed) || packs.find((p) => p.isBestPick) || packs[0];
+      if (pick) state.videoSelectedPackId = pick.id;
+    }
+
+    if (sel && packs.length) {
+      const sig = packs.map((p) => `${p.id}:${p.installed}:${p.downloading}:${p.fitLabel}`).join("|");
+      if (sel.dataset.sig !== sig) {
+        sel.dataset.sig = sig;
+        sel.innerHTML = packs.map((p) => {
+          const st = p.installed ? "✓ " : (p.downloading ? "⏳ " : "↓ ");
+          const best = p.isBestPick ? " ★ Best" : "";
+          return `<option value="${escHtml(p.id)}">${escHtml(`${st}${p.name} — ${p.fitLabel}${best}`)}</option>`;
+        }).join("");
+      }
+      if (state.videoSelectedPackId && packs.some((p) => p.id === state.videoSelectedPackId)) {
+        sel.value = state.videoSelectedPackId;
+      }
+    }
+
+    const pack = getSelectedVideoPack();
+    const sumEl = $("vidPackSummary");
+    if (sumEl && pack) {
+      const caps = ["T2V"];
+      if (pack.supportsI2v) caps.push("I2V");
+      if (pack.supportsEndFrame) caps.push("First→Last");
+      if (pack.supportsAudio) caps.push("Audio");
+      const statusTxt = pack.installed
+        ? `Ready on disk (${pack.totalSizeGB} GB)`
+        : (pack.downloading ? "Downloading files…" : `Download needed (${pack.missingSizeGB} GB) — open Video Models`);
+      setText(sumEl, `${pack.tagline} · ${caps.join(" / ")} · ${pack.fitNote} · ${statusTxt}`);
+    }
+
+    document.querySelectorAll("#vidModeSeg .seg").forEach((btn) => {
+      const m = btn.dataset.vidmode;
+      let supported = true;
+      if (pack) {
+        if (m === "i2v") supported = !!pack.supportsI2v;
+        if (m === "flf2v") supported = !!pack.supportsEndFrame;
+      }
+      btn.disabled = !supported;
+      btn.title = supported ? "" : `Selected pack (${pack ? pack.name : "model"}) does not support ${btn.textContent}`;
+    });
+    setVideoMode(state.videoMode);
+
+    const audioRow = $("vidAudioRow");
+    if (audioRow) {
+      audioRow.classList.toggle("hidden", !(pack && pack.supportsAudio));
+    }
+
+    const pauseRow = $("vidPauseLlmRow");
+    const st = state.status && state.status.status;
+    const llmRunning = st === "ready" || st === "generating" || st === "loading";
+    if (pauseRow) pauseRow.classList.toggle("hidden", !llmRunning);
+
+    const stepsEl = $("vidSteps");
+    const cfgEl = $("vidCfg");
+    if (stepsEl && pack) stepsEl.placeholder = `Auto (${pack.steps})`;
+    if (cfgEl && pack) cfgEl.placeholder = `Auto (${pack.cfgScale})`;
+
+    updateVideoSpecPreview();
+  }
+
+  function renderVideoJob(data) {
+    const job = (data && data.job) || {};
+    const jobCard = $("vidJobCard");
+    const btnGen = $("btnVidGenerate");
+    const btnCan = $("btnVidCancel");
+    const errCard = $("vidErrCard");
+
+    if (jobCard) jobCard.classList.toggle("hidden", !job.generating);
+    if (btnCan) btnCan.classList.toggle("hidden", !job.generating);
+    if (btnGen) {
+      btnGen.disabled = !!job.generating;
+      setText(btnGen, job.generating ? "⏳ Rendering Video…" : "🎬 Generate Video");
+    }
+
+    if (job.generating) {
+      setText($("vidJobStage"), job.stage || "Rendering…");
+      const stTxt = job.stepsTotal > 0 ? `${job.stepsDone || 0} / ${job.stepsTotal} steps` : `${job.width || 0}×${job.height || 0}`;
+      setText($("vidJobSteps"), stTxt);
+      const etaTxt = job.etaSec > 0 ? ` · ETA ${Math.round(job.etaSec)}s` : "";
+      setText($("vidJobEta"), `Elapsed ${Number(job.elapsedSec || 0).toFixed(1)}s${etaTxt}`);
+      const fill = $("vidJobFill");
+      if (fill) fill.style.width = `${Math.max(4, Math.min(100, job.progressPct || 4))}%`;
+      const logEl = $("vidJobLog");
+      if (logEl) {
+        const atBottom = logEl.scrollHeight - logEl.scrollTop - logEl.clientHeight < 28;
+        const txt = Array.isArray(job.logTail) ? job.logTail.join("\n") : "";
+        setText(logEl, txt || "Initializing diffusion pipeline…");
+        if (atBottom) logEl.scrollTop = logEl.scrollHeight;
+      }
+    }
+
+    if (errCard) {
+      const showErr = !job.generating && !!job.error;
+      errCard.classList.toggle("hidden", !showErr);
+      if (showErr) setText($("vidErrText"), job.error);
+    }
+
+    if (state.videoWasGenerating && !job.generating && job.outputFile) {
+      toast("Video render finished!");
+      renderVideoPlayer(job.outputFile);
+    }
+    state.videoWasGenerating = !!job.generating;
+  }
+
+  function renderVideoPlayer(preferredFile) {
+    const gallery = (state.videoData && state.videoData.gallery) || [];
+    let item = null;
+    const targetName = preferredFile || state.videoCurrentFile;
+    if (targetName) item = gallery.find((g) => g.fileName === targetName) || null;
+    if (!item && gallery.length) item = gallery[0];
+
+    const emptyEl = $("vidEmptyStage");
+    const wrapEl = $("vidPlayerWrap");
+    const player = $("vidPlayer");
+    if (!item) {
+      if (emptyEl) emptyEl.classList.remove("hidden");
+      if (wrapEl) wrapEl.classList.add("hidden");
+      if (player && player.getAttribute("src")) {
+        player.removeAttribute("src");
+        player.load();
+      }
+      state.videoCurrentFile = "";
+      return;
+    }
+
+    if (emptyEl) emptyEl.classList.add("hidden");
+    if (wrapEl) wrapEl.classList.remove("hidden");
+    const url = `/api/video/file/${encodeURIComponent(item.fileName)}`;
+    if (state.videoCurrentFile !== item.fileName) {
+      state.videoCurrentFile = item.fileName;
+      if (player) player.src = url;
+    }
+    const dl = $("btnVidDownload");
+    if (dl) {
+      dl.href = url;
+      dl.download = item.fileName;
+    }
+    const meta = $("vidPlayerMeta");
+    if (meta) {
+      meta.innerHTML = [
+        `<span class="pill fit-gpu">${escHtml(item.packName || item.packId)}</span>`,
+        `<span class="pill quant">${item.width}×${item.height}</span>`,
+        `<span class="pill quant">${Number(item.durationSec || 0).toFixed(1)}s @ ${item.fps}fps</span>`,
+        `<span class="pill quant">${item.steps} steps</span>`,
+        item.hasAudio ? `<span class="pill draft">🔊 Audio</span>` : "",
+        `<span class="pill quant">${Number(item.sizeMB || 0).toFixed(1)} MB · ${Number(item.renderSec || 0).toFixed(1)}s render</span>`,
+      ].filter(Boolean).join("");
+    }
+  }
+
+  function renderVideoRecent(data) {
+    const gallery = (data && data.gallery) || [];
+    const wrap = $("vidRecentWrap");
+    const strip = $("vidRecentStrip");
+    if (!wrap || !strip) return;
+    if (!gallery.length) {
+      wrap.classList.add("hidden");
+      strip.innerHTML = "";
+      return;
+    }
+    wrap.classList.remove("hidden");
+    strip.innerHTML = gallery.slice(0, 6).map((item) => {
+      const sel = item.fileName === state.videoCurrentFile ? " selected" : "";
+      const title = escHtml(item.prompt || item.fileName);
+      const sub = `${item.width}×${item.height} · ${Number(item.durationSec || 0).toFixed(1)}s${item.hasAudio ? " · 🔊" : ""}`;
+      return `<button type="button" class="vid-recent-item${sel}" data-vfile="${escHtml(item.fileName)}">
+        <span class="vid-recent-title">${title}</span>
+        <span class="vid-recent-sub">${escHtml(sub)}</span>
+      </button>`;
+    }).join("");
+  }
+
+  function vidFitClass(fit) {
+    if (fit === "fast") return "fit-gpu";
+    if (fit === "offload") return "fit-hybrid";
+    return "fit-large";
+  }
+
+  function renderVideoModels(data) {
+    const grid = $("vidPacksGrid");
+    if (!grid) return;
+    const packs = (data && data.packs) || [];
+    grid.innerHTML = packs.map((p) => {
+      const cardCls = `vid-pack-card${p.isBestPick ? " best" : ""}${p.installed ? " ready" : ""}`;
+      const bestPill = p.isBestPick ? `<span class="pill best-pick">★ Best for your PC</span>` : "";
+      const fitPill = `<span class="pill ${vidFitClass(p.fit)}">${escHtml(p.fitLabel)}</span>`;
+      const caps = [
+        p.supportsT2v ? `<span class="pill quant">Text → Video</span>` : "",
+        p.supportsI2v ? `<span class="pill quant">Image → Video</span>` : "",
+        p.supportsEndFrame ? `<span class="pill vision">First → Last Frame</span>` : "",
+        p.supportsAudio ? `<span class="pill draft">🔊 Audio + Video</span>` : "",
+        `<span class="pill quant">${escHtml(p.license)}</span>`,
+      ].filter(Boolean).join("");
+
+      const sharedNote = p.sharedSavedGB > 0.05
+        ? `<div class="vid-pc-sub" style="color:var(--ready-bright)">✓ Reuses ${Number(p.sharedSavedGB).toFixed(1)} GB shared text encoder / VAE already on disk</div>`
+        : "";
+
+      const filesHtml = (p.files || []).map((f) => {
+        const cls = f.installed ? "vid-pf-row ok" : "vid-pf-row";
+        const st = f.installed ? "✓ Ready" : (f.active ? "⏳ Downloading" : (f.required ? "Missing" : "Optional"));
+        return `<div class="${cls}">
+          <span>${escHtml(f.role)} · ${escHtml(f.repoPath.split("/").pop())}</span>
+          <span class="mono">${Number(f.sizeGB).toFixed(2)} GB · ${st}</span>
+        </div>`;
+      }).join("");
+
+      let footBtn = "";
+      if (p.installed) {
+        footBtn = `<button type="button" class="btn btn-secondary sm" data-vid-use="${escHtml(p.id)}">✓ Use in Studio →</button>`;
+      } else if (p.downloading) {
+        footBtn = `<button type="button" class="btn btn-secondary sm" disabled>⏳ Downloading Components…</button>`;
+      } else {
+        footBtn = `<button type="button" class="btn btn-primary sm" data-vid-dl="${escHtml(p.id)}">Download Pack (${Number(p.missingSizeGB || p.totalSizeGB).toFixed(1)} GB)</button>`;
+      }
+
+      return `<div class="${cardCls}">
+        <div class="vid-pc-top">
+          <div>
+            <div class="vid-pc-title">${escHtml(p.name)}</div>
+            <div class="vid-pc-sub">${escHtml(p.tagline)}</div>
+          </div>
+          ${bestPill}
+        </div>
+        <div class="vid-pc-pills">${fitPill}${caps}</div>
+        <div class="vid-pc-desc">${escHtml(p.description)}<br><span style="color:var(--text-3)">${escHtml(p.fitNote)}</span></div>
+        ${sharedNote}
+        <div class="vid-pc-files">${filesHtml}</div>
+        <div class="vid-pc-foot">
+          <span class="mono" style="font-size:11px;color:var(--text-3)">Min ${p.minVramGB} GB VRAM · ${p.steps} steps default</span>
+          ${footBtn}
+        </div>
+      </div>`;
+    }).join("");
+  }
+
+  function renderVideoGallery(data) {
+    const grid = $("vidGalleryGrid");
+    if (!grid) return;
+    const gallery = (data && data.gallery) || [];
+    if (!gallery.length) {
+      grid.innerHTML = `<div class="vid-empty-stage" style="grid-column:1/-1">
+        <div class="vid-empty-icon">🎞</div>
+        <h3>No rendered videos yet</h3>
+        <p>Generate your first clip in the Create tab — every finished MP4/WebM appears here for instant playback, prompt reuse, or export.</p>
+      </div>`;
+      return;
+    }
+    grid.innerHTML = gallery.map((item) => {
+      const url = `/api/video/file/${encodeURIComponent(item.fileName)}`;
+      return `<div class="vid-gal-card">
+        <video src="${url}" preload="metadata" controls playsinline></video>
+        <div class="vid-gal-body">
+          <div class="vid-gal-prompt" title="${escHtml(item.prompt)}">${escHtml(item.prompt || item.fileName)}</div>
+          <div class="vid-gal-meta">${escHtml(item.packName || item.packId)} · ${item.width}×${item.height} · ${Number(item.durationSec || 0).toFixed(1)}s${item.hasAudio ? " · 🔊" : ""} · ${Number(item.sizeMB || 0).toFixed(1)} MB</div>
+          <div class="vid-gal-actions">
+            <button type="button" class="mini-btn" data-gal-play="${escHtml(item.fileName)}">Stage</button>
+            <button type="button" class="mini-btn" data-gal-reuse="${escHtml(item.fileName)}">Reuse</button>
+            <a class="mini-btn" href="${url}" download="${escHtml(item.fileName)}">Save</a>
+            <button type="button" class="mini-btn" data-gal-del="${escHtml(item.fileName)}">Delete</button>
+          </div>
+        </div>
+      </div>`;
+    }).join("");
+  }
+
+  function renderVideoStudio(data) {
+    if (!data) return;
+    renderVideoEngine(data);
+    renderVideoCreate(data);
+    renderVideoJob(data);
+    renderVideoPlayer();
+    renderVideoRecent(data);
+    renderVideoModels(data);
+    renderVideoGallery(data);
+  }
+
+  function handleVideoFrameFile(slot, file) {
+    if (!file) return;
+    if (!file.type || !file.type.startsWith("image/")) {
+      toast("Please choose a PNG, JPG, or WebP image file.");
+      return;
+    }
+    if (file.size > 20 * 1024 * 1024) {
+      toast("Image exceeds 20 MB limit — choose a smaller image.");
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const res = String(reader.result || "");
+      if (slot === "init") {
+        state.videoInitDataUrl = res;
+        const img = $("vidInitPreview");
+        if (img) { img.src = res; img.classList.remove("hidden"); }
+        if ($("vidInitPlaceholder")) $("vidInitPlaceholder").classList.add("hidden");
+        if ($("btnVidInitClear")) $("btnVidInitClear").classList.remove("hidden");
+      } else {
+        state.videoEndDataUrl = res;
+        const img = $("vidEndPreview");
+        if (img) { img.src = res; img.classList.remove("hidden"); }
+        if ($("vidEndPlaceholder")) $("vidEndPlaceholder").classList.add("hidden");
+        if ($("btnVidEndClear")) $("btnVidEndClear").classList.remove("hidden");
+      }
+    };
+    reader.readAsDataURL(file);
+  }
+
+  function clearVideoFrame(slot) {
+    if (slot === "init") {
+      state.videoInitDataUrl = "";
+      if ($("vidInitInput")) $("vidInitInput").value = "";
+      if ($("vidInitPreview")) { $("vidInitPreview").removeAttribute("src"); $("vidInitPreview").classList.add("hidden"); }
+      if ($("vidInitPlaceholder")) $("vidInitPlaceholder").classList.remove("hidden");
+      if ($("btnVidInitClear")) $("btnVidInitClear").classList.add("hidden");
+    } else {
+      state.videoEndDataUrl = "";
+      if ($("vidEndInput")) $("vidEndInput").value = "";
+      if ($("vidEndPreview")) { $("vidEndPreview").removeAttribute("src"); $("vidEndPreview").classList.add("hidden"); }
+      if ($("vidEndPlaceholder")) $("vidEndPlaceholder").classList.remove("hidden");
+      if ($("btnVidEndClear")) $("btnVidEndClear").classList.add("hidden");
+    }
+  }
+
+  async function installVideoEngine(fromModelsTab) {
+    const sel = $(fromModelsTab ? "vidEngModelVariant" : "vidEngineVariant");
+    const variant = (sel && sel.value) || "";
+    try {
+      const r = await apiFetch("/api/video/engine/install", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ variant })
+      }, true);
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok || !j.ok) {
+        toast(j.error || "Could not start video runtime installer.");
+        return;
+      }
+      toast("Installing stable-diffusion.cpp video runtime…");
+      loadVideoStatus();
+    } catch {
+      toast("Failed to reach Forge backend.");
+    }
+  }
+
+  async function cancelVideoEngineInstall() {
+    await apiFetch("/api/video/engine/cancel", { method: "POST" }, true).catch(() => {});
+    toast("Cancelling video runtime install…");
+    loadVideoStatus();
+  }
+
+  async function downloadVideoPack(packId) {
+    if (!packId) return;
+    try {
+      const r = await apiFetch("/api/video/packs/download", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ packId, includeAudio: true })
+      }, true);
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok || !j.ok) {
+        toast(j.error || "Could not start model pack download.");
+        return;
+      }
+      toast(j.alreadyInstalled ? `${packId} is already complete on disk!` : `Queued ${packId} in Downloads — check bottom bar!`);
+      loadVideoStatus();
+      pollDownloads();
+    } catch {
+      toast("Could not reach Forge backend.");
+    }
+  }
+
+  async function enhanceVideoPrompt() {
+    const promptEl = $("vidPrompt");
+    const raw = promptEl ? promptEl.value.trim() : "";
+    if (!raw) {
+      toast("Write a short scene idea first before enhancing.");
+      return;
+    }
+    const btn = $("btnVidEnhance");
+    if (btn) { btn.disabled = true; setText(btn, "✨ Enhancing…"); }
+    try {
+      const pack = getSelectedVideoPack();
+      const enableAudio = !!(pack && pack.supportsAudio && $("vidAudioChk")?.checked);
+      const r = await apiFetch("/api/video/enhance-prompt", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ prompt: raw, mode: state.videoMode, enableAudio })
+      }, true);
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok || !j.ok) {
+        toast(j.error || "Start a local LLM (or Cloud GPU) in Chat & Studio to use AI Enhance.");
+        return;
+      }
+      if (j.enhanced && promptEl) {
+        promptEl.value = j.enhanced;
+        toast("Prompt enhanced by your local AI!");
+      }
+    } catch {
+      toast("Failed to enhance prompt.");
+    } finally {
+      if (btn) { btn.disabled = false; setText(btn, "✨ Enhance with AI"); }
+    }
+  }
+
+  async function startVideoRender() {
+    const data = state.videoData;
+    const eng = (data && data.engine) || {};
+    const pack = getSelectedVideoPack();
+    if (!eng.installed || eng.cudartMissing) {
+      toast("Install the Video Runtime in the banner above first.");
+      setVideoTab("models");
+      return;
+    }
+    if (!pack || !pack.installed) {
+      toast(`Download '${pack ? pack.name : "a Video Pack"}' in Video Models first.`);
+      setVideoTab("models");
+      return;
+    }
+    const prompt = ($("vidPrompt") && $("vidPrompt").value || "").trim();
+    if (!prompt) {
+      toast("Describe your video scene in the Prompt box first.");
+      return;
+    }
+    if (state.videoMode !== "t2v" && !state.videoInitDataUrl) {
+      toast("Drop or choose a Start Frame image for Image-to-Video.");
+      return;
+    }
+    if (state.videoMode === "flf2v" && !state.videoEndDataUrl) {
+      toast("Drop or choose an End Keyframe image for First → Last Frame mode.");
+      return;
+    }
+
+    const stepsVal = parseInt($("vidSteps")?.value || "", 10);
+    const cfgVal = parseFloat($("vidCfg")?.value || "");
+    const seedVal = parseInt($("vidSeed")?.value || "-1", 10);
+    const payload = {
+      packId: pack.id,
+      mode: state.videoMode,
+      prompt,
+      negativePrompt: ($("vidNegPrompt")?.value || "").trim(),
+      aspect: state.videoAspect,
+      quality: state.videoQuality,
+      durationSec: state.videoDuration,
+      steps: stepsVal > 0 ? stepsVal : null,
+      cfgScale: cfgVal > 0 ? cfgVal : null,
+      seed: isNaN(seedVal) ? -1 : seedVal,
+      enableAudio: !!(pack.supportsAudio && $("vidAudioChk")?.checked),
+      memoryMode: $("vidMemMode")?.value || "auto",
+      initImageDataUrl: state.videoMode !== "t2v" ? state.videoInitDataUrl : null,
+      endImageDataUrl: state.videoMode === "flf2v" ? state.videoEndDataUrl : null,
+      pauseLlm: !!($("vidPauseLlmRow") && !$("vidPauseLlmRow").classList.contains("hidden") && $("vidPauseLlmChk")?.checked),
+      resumeLlmAfter: true,
+    };
+
+    try {
+      const r = await apiFetch("/api/video/generate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload)
+      }, true);
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok || !j.ok) {
+        if ($("vidErrCard")) $("vidErrCard").classList.remove("hidden");
+        if ($("vidErrText")) setText($("vidErrText"), j.error || "Could not start video generation.");
+        toast(j.error || "Could not start render.");
+        return;
+      }
+      state.videoWasGenerating = true;
+      toast("Video render started!");
+      loadVideoStatus();
+    } catch {
+      toast("Failed to reach Forge backend.");
+    }
+  }
+
+  async function cancelVideoRender() {
+    await apiFetch("/api/video/cancel", { method: "POST" }, true).catch(() => {});
+    toast("Stopping video render…");
+    loadVideoStatus();
+  }
+
+  function reuseVideoSettings(item) {
+    if (!item) return;
+    if (item.packId) state.videoSelectedPackId = item.packId;
+    if ($("vidPrompt")) $("vidPrompt").value = item.prompt || "";
+    if ($("vidNegPrompt")) $("vidNegPrompt").value = item.negativePrompt || "";
+    if ($("vidSeed") && item.seed != null) $("vidSeed").value = String(item.seed);
+    setVideoMode(item.mode || "t2v");
+    setVideoTab("create");
+    renderVideoCreate(state.videoData);
+    toast("Loaded clip settings into Create Studio.");
+  }
+
+  async function deleteVideoItem(fileName) {
+    if (!fileName) return;
+    try {
+      const r = await apiFetch("/api/video/delete", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ fileName })
+      }, true);
+      if (r.ok) {
+        if (state.videoCurrentFile === fileName) state.videoCurrentFile = "";
+        toast("Video deleted.");
+        loadVideoStatus();
+      }
+    } catch {}
+  }
+
+  function bindVideoDropzone(dropEl, inputEl, slot) {
+    if (!dropEl || !inputEl) return;
+    dropEl.addEventListener("click", () => inputEl.click());
+    dropEl.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") { e.preventDefault(); inputEl.click(); }
+    });
+    inputEl.addEventListener("change", () => {
+      const f = inputEl.files && inputEl.files[0];
+      if (f) handleVideoFrameFile(slot, f);
+    });
+    dropEl.addEventListener("dragover", (e) => {
+      e.preventDefault();
+      dropEl.classList.add("drag");
+    });
+    dropEl.addEventListener("dragleave", () => dropEl.classList.remove("drag"));
+    dropEl.addEventListener("drop", (e) => {
+      e.preventDefault();
+      dropEl.classList.remove("drag");
+      const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+      if (f) handleVideoFrameFile(slot, f);
+    });
+  }
+
+  function initVideoStudio() {
+    $("vidSubTabs")?.addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-vidtab]");
+      if (btn) setVideoTab(btn.dataset.vidtab);
+    });
+    $("btnVidGoModels")?.addEventListener("click", () => setVideoTab("models"));
+    $("btnVidEmptyGoModels")?.addEventListener("click", () => setVideoTab("models"));
+    $("btnVidRefresh")?.addEventListener("click", () => loadVideoStatus());
+    const openVideosDir = () => apiFetch("/api/open-folder", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ target: "videos" }) }, true).catch(() => {});
+    $("btnVidOpenFolder")?.addEventListener("click", openVideosDir);
+    $("btnVidOpenClipDir")?.addEventListener("click", openVideosDir);
+    $("btnVidOpenModelsDir")?.addEventListener("click", () => apiFetch("/api/open-folder", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ target: "video-models" }) }, true).catch(() => {}));
+
+    $("btnInstallVideoEngine")?.addEventListener("click", () => installVideoEngine(false));
+    $("btnVidInstallOrUpdate")?.addEventListener("click", () => installVideoEngine(true));
+    $("btnCancelVideoEngine")?.addEventListener("click", cancelVideoEngineInstall);
+
+    $("vidModeSeg")?.addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-vidmode]");
+      if (btn && !btn.disabled) {
+        setVideoMode(btn.dataset.vidmode);
+        updateVideoSpecPreview();
+      }
+    });
+
+    $("vidPackSelect")?.addEventListener("change", (e) => {
+      state.videoSelectedPackId = e.target.value;
+      if (state.videoData) renderVideoCreate(state.videoData);
+    });
+
+    $("vidStarters")?.addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-vprompt]");
+      if (btn && $("vidPrompt")) {
+        $("vidPrompt").value = btn.dataset.vprompt || "";
+        $("vidPrompt").focus();
+      }
+    });
+
+    $("vidAspectChips")?.addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-aspect]");
+      if (!btn) return;
+      state.videoAspect = btn.dataset.aspect;
+      document.querySelectorAll("#vidAspectChips .ctx-chip").forEach((c) => c.classList.toggle("active", c === btn));
+      updateVideoSpecPreview();
+    });
+    $("vidQualityChips")?.addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-quality]");
+      if (!btn) return;
+      state.videoQuality = btn.dataset.quality;
+      document.querySelectorAll("#vidQualityChips .ctx-chip").forEach((c) => c.classList.toggle("active", c === btn));
+      updateVideoSpecPreview();
+    });
+    $("vidDurChips")?.addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-dur]");
+      if (!btn) return;
+      state.videoDuration = parseInt(btn.dataset.dur, 10) || 3;
+      document.querySelectorAll("#vidDurChips .ctx-chip").forEach((c) => c.classList.toggle("active", c === btn));
+      updateVideoSpecPreview();
+    });
+
+    $("vidAudioChk")?.addEventListener("change", updateVideoSpecPreview);
+    $("vidSteps")?.addEventListener("input", updateVideoSpecPreview);
+    $("btnVidRandSeed")?.addEventListener("click", () => {
+      if ($("vidSeed")) $("vidSeed").value = String(Math.floor(Math.random() * 2147483640));
+    });
+
+    bindVideoDropzone($("vidInitDrop"), $("vidInitInput"), "init");
+    bindVideoDropzone($("vidEndDrop"), $("vidEndInput"), "end");
+    $("btnVidInitClear")?.addEventListener("click", () => clearVideoFrame("init"));
+    $("btnVidEndClear")?.addEventListener("click", () => clearVideoFrame("end"));
+
+    $("btnVidEnhance")?.addEventListener("click", enhanceVideoPrompt);
+    $("btnVidGenerate")?.addEventListener("click", startVideoRender);
+    $("btnVidCancel")?.addEventListener("click", cancelVideoRender);
+    $("btnVidDismissErr")?.addEventListener("click", () => $("vidErrCard")?.classList.add("hidden"));
+
+    $("btnVidReuse")?.addEventListener("click", () => {
+      const gal = (state.videoData && state.videoData.gallery) || [];
+      const cur = gal.find((g) => g.fileName === state.videoCurrentFile);
+      if (cur) reuseVideoSettings(cur);
+    });
+
+    $("vidRecentStrip")?.addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-vfile]");
+      if (!btn) return;
+      renderVideoPlayer(btn.dataset.vfile);
+      renderVideoRecent(state.videoData);
+    });
+
+    $("vidPacksGrid")?.addEventListener("click", (e) => {
+      const dlBtn = e.target.closest("[data-vid-dl]");
+      if (dlBtn) { downloadVideoPack(dlBtn.dataset.vidDl); return; }
+      const useBtn = e.target.closest("[data-vid-use]");
+      if (useBtn) {
+        state.videoSelectedPackId = useBtn.dataset.vidUse;
+        setVideoTab("create");
+        if (state.videoData) renderVideoCreate(state.videoData);
+      }
+    });
+
+    $("vidGalleryGrid")?.addEventListener("click", (e) => {
+      const playBtn = e.target.closest("[data-gal-play]");
+      if (playBtn) {
+        renderVideoPlayer(playBtn.dataset.galPlay);
+        renderVideoRecent(state.videoData);
+        setVideoTab("create");
+        return;
+      }
+      const reuseBtn = e.target.closest("[data-gal-reuse]");
+      if (reuseBtn) {
+        const gal = (state.videoData && state.videoData.gallery) || [];
+        const item = gal.find((g) => g.fileName === reuseBtn.dataset.galReuse);
+        if (item) reuseVideoSettings(item);
+        return;
+      }
+      const delBtn = e.target.closest("[data-gal-del]");
+      if (delBtn) {
+        deleteVideoItem(delBtn.dataset.galDel);
+      }
+    });
+  }
+
+  initVideoStudio();
 })();

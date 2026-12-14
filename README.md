@@ -1,6 +1,6 @@
-# ForgeLlama Studio (v2.1.1 — Pure Rust)
+# ForgeLlama Studio (v2.2.0 — Pure Rust)
 
-A high-efficiency, native workstation UI and personal AI cloud gateway for [`llama.cpp`](https://github.com/ggml-org/llama.cpp), written in **pure Rust (Tokio + Axum)** with embedded static assets, zero Electron bloat, and zero GC overhead.
+A high-efficiency, native workstation UI, local video studio, and personal AI cloud gateway for [`llama.cpp`](https://github.com/ggml-org/llama.cpp) and [`stable-diffusion.cpp`](https://github.com/leejet/stable-diffusion.cpp), written in **pure Rust (Tokio + Axum)** with embedded static assets, zero Electron bloat, and zero GC overhead.
 
 ## Key Capabilities
 
@@ -9,6 +9,7 @@ A high-efficiency, native workstation UI and personal AI cloud gateway for [`lla
 - **Hardware Advisor & Model Presets:** Automatic GGUF header inspection (`maxContext`, KV bytes/token, MoE expert counts), `--fit on` auto-fit defaults, up to 1M context support, and persistent per-preset overrides with factory reset.
 - **1-Click Engine & CUDA (`cudart`) Dependency Doctor:** Matches your GPU driver and CUDA capability against official `ggml-org/llama.cpp` releases, installs `llama-server` alongside matching `cudart`/`cuBLAS` libraries, and verifies binary health.
 - **Hugging Face Hub Browser & Resumable Downloader:** Multi-shard GGUF grouping, collision-safe `mmproj` attachment, and pause/resume/cancel Range transfers.
+- **Native Local Video Studio:** Built-in `stable-diffusion.cpp` (`sd-cli -M vid_gen`) 1-click runtime installer, hardware-fitted GGUF/Safetensors packs (FastWan 2.2 Turbo 5B, Wan 2.1 VACE 1.3B, Wan 2.2 Cinema 5B, LTX-2.3 Distilled 22B Audio+Video, MiniMax-H3 FL2VA), Text-to-Video / Image-to-Video / First→Last Frame interpolation, AI Prompt Enhancer, Smart VRAM Guard, and HTTP `Range`-streaming clip gallery.
 - **Personal AI Cloud Gateway & Cloud GPU SSH Tunnel:** OpenAI-compatible `/v1/*` proxy over LAN, Tailscale, or encrypted Cloudflare Quick/Named Tunnels with constant-time API keys, QR phone pairing, Auto-Wake, Sleep Prevention, and SSH ED25519 Cloud GPU workstation forwarding.
 
 ## Platforms & Installers

@@ -33,6 +33,11 @@
           <span>Chat</span>
           <span class="nav-dot hidden" id="dotBenchLive"></span>
         </button>
+        <button class="nav-item" data-view="video" id="tab-video" role="tab" aria-controls="view-video" tabindex="-1" aria-selected="false" title="Video Studio (0)">
+          <svg viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="2"/><polygon points="10 9 16 12 10 15 10 9"/></svg>
+          <span>Video Studio</span>
+          <span class="nav-dot hidden" id="dotVideoLive"></span>
+        </button>
         <div class="sb-section">Models</div>
         <button class="nav-item" data-view="local" id="tab-local" role="tab" aria-controls="view-local" tabindex="-1" aria-selected="false" title="Library (4)">
           <svg viewBox="0 0 24 24"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/></svg>
@@ -373,6 +378,272 @@
             <textarea id="benchPrompt" rows="1" aria-label="Message your model" title="Enter to send · Shift+Enter for a new line" placeholder="Write a message…" autocomplete="off"></textarea>
             <button type="submit" class="btn btn-primary sm" id="btnBenchSend" disabled>Send</button>
           </form>
+        </div>
+
+        <!-- VIEW 10: Video Studio -->
+        <div class="view-pane" id="view-video" role="tabpanel" aria-labelledby="tab-video">
+          <div class="view-head">
+            <div class="vh-left">
+              <h2>Video Studio</h2>
+              <div class="seg-group" id="vidSubTabs">
+                <button type="button" class="seg active" data-vidtab="create">Create</button>
+                <button type="button" class="seg" data-vidtab="models">Video Models <span class="vid-tab-count" id="vidModelsBadge">0</span></button>
+                <button type="button" class="seg" data-vidtab="gallery">Gallery <span class="vid-tab-count" id="vidGalleryBadge">0</span></button>
+              </div>
+            </div>
+            <div class="vh-actions">
+              <span class="pill quant" id="vidFfmpegPill" title="FFmpeg allows smooth H.264 MP4 output">Checking FFmpeg…</span>
+              <span class="pill partial" id="vidEnginePill">Checking Runtime…</span>
+              <button type="button" class="mini-btn" id="btnVidOpenFolder" title="Open generated videos folder">Videos Folder</button>
+              <button type="button" class="mini-btn" id="btnVidRefresh" title="Refresh video runtime & models">Refresh</button>
+            </div>
+          </div>
+
+          <!-- One-Click Native Video Engine Banner -->
+          <div class="vid-engine-banner hidden" id="vidEngineBanner">
+            <div class="vid-eb-left">
+              <div class="vid-eb-top">
+                <span class="pill draft">🎬 Native Video Runtime (zero Python)</span>
+                <strong id="vidEngineTitle">Install stable-diffusion.cpp to generate local MP4 videos</strong>
+              </div>
+              <div class="vid-eb-desc" id="vidEngineDesc">Automatically downloads &amp; verifies Wan 2.2, Wan 2.1 VACE, LTX-2.3, and MiniMax-H3 GPU acceleration for your hardware.</div>
+              <div class="vid-eng-prog hidden" id="vidEngProgWrap">
+                <div class="vid-eng-prog-meta">
+                  <span id="vidEngProgStage">Preparing…</span>
+                  <span class="mono" id="vidEngProgPct">0%</span>
+                </div>
+                <div class="prog-track"><div class="prog-fill" id="vidEngProgFill" style="width:0%"></div></div>
+              </div>
+            </div>
+            <div class="vid-eb-actions">
+              <select id="vidEngineVariant" aria-label="Video engine backend"></select>
+              <button type="button" class="btn btn-primary sm" id="btnInstallVideoEngine">Install Video Runtime</button>
+              <button type="button" class="btn btn-secondary sm hidden" id="btnCancelVideoEngine">Cancel</button>
+            </div>
+          </div>
+
+          <!-- SUB-VIEW 1: Create Studio -->
+          <div class="vid-subpane active" id="vidTabCreate">
+            <div class="vid-create-grid">
+              <div class="vid-composer">
+                <div class="vid-block">
+                  <div class="vid-label-row">
+                    <span class="vid-label">Generation Mode</span>
+                    <div class="seg-group" id="vidModeSeg">
+                      <button type="button" class="seg active" data-vidmode="t2v">Text to Video</button>
+                      <button type="button" class="seg" data-vidmode="i2v">Image to Video</button>
+                      <button type="button" class="seg" data-vidmode="flf2v" title="Interpolate smoothly between Start &amp; End keyframes">First → Last Frame</button>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="vid-block">
+                  <div class="vid-label-row">
+                    <label class="vid-label" for="vidPackSelect">Video Model</label>
+                    <button type="button" class="mini-btn" id="btnVidGoModels">Manage / Download Models →</button>
+                  </div>
+                  <select id="vidPackSelect"></select>
+                  <div class="vid-pack-summary" id="vidPackSummary">Select a video pack to inspect speed, resolution &amp; audio capabilities.</div>
+                </div>
+
+                <div class="vid-block">
+                  <div class="vid-label-row">
+                    <label class="vid-label" for="vidPrompt">Scene Prompt</label>
+                    <button type="button" class="mini-btn accent" id="btnVidEnhance" title="Expand your short idea into a detailed cinematography prompt using your running local LLM">✨ Enhance with AI</button>
+                  </div>
+                  <textarea id="vidPrompt" rows="4" placeholder="Describe the subject, camera motion, lighting, and atmosphere (e.g. A glowing bioluminescent fox walking across a misty bamboo bridge at dusk, smooth gimbal tracking shot, shallow depth of field)..."></textarea>
+                  <div class="vid-starters" id="vidStarters">
+                    <button type="button" class="chip-btn" data-vprompt="Aerial drone push-in over emerald alpine lakes at golden hour, sunlit mist drifting between jagged peaks, crisp cinematic 35mm motion">🏔 Alpine Drone</button>
+                    <button type="button" class="chip-btn" data-vprompt="Slow-motion ocean wave crashing against black volcanic sea stacks during a stormy sunset, glowing sea spray in warm rim light">🌊 Ocean Storm</button>
+                    <button type="button" class="chip-btn" data-vprompt="Cyberpunk street food alley in heavy neon rain, steam rising from a noodle stall, wet cobblestones reflecting magenta and cyan signs, steady tracking shot">🌧 Neon Alley</button>
+                    <button type="button" class="chip-btn" data-vprompt="A cozy calico cat curled beside a steaming ceramic mug on a rain-streaked window sill, warm lamp glow, gentle breathing motion, cozy shallow focus">🐱 Cozy Rain</button>
+                  </div>
+                </div>
+
+                <div class="vid-frames-row hidden" id="vidFramesRow">
+                  <div class="vid-frame-box" id="vidInitBox">
+                    <div class="vid-label-row">
+                      <span class="vid-label">Start Frame</span>
+                      <button type="button" class="mini-btn hidden" id="btnVidInitClear">Remove</button>
+                    </div>
+                    <input type="file" id="vidInitInput" accept="image/*" class="hidden">
+                    <div class="vid-dropzone" id="vidInitDrop" tabindex="0">
+                      <div class="vid-drop-placeholder" id="vidInitPlaceholder">Click or drop Start Image (PNG / JPG / WebP)</div>
+                      <img class="vid-drop-preview hidden" id="vidInitPreview" alt="Start frame preview">
+                    </div>
+                  </div>
+
+                  <div class="vid-frame-box hidden" id="vidEndBox">
+                    <div class="vid-label-row">
+                      <span class="vid-label">End Frame</span>
+                      <button type="button" class="mini-btn hidden" id="btnVidEndClear">Remove</button>
+                    </div>
+                    <input type="file" id="vidEndInput" accept="image/*" class="hidden">
+                    <div class="vid-dropzone" id="vidEndDrop" tabindex="0">
+                      <div class="vid-drop-placeholder" id="vidEndPlaceholder">Click or drop End Keyframe</div>
+                      <img class="vid-drop-preview hidden" id="vidEndPreview" alt="End frame preview">
+                    </div>
+                  </div>
+                </div>
+
+                <div class="vid-controls-trio">
+                  <div class="vid-ctrl">
+                    <span class="vid-label">Aspect Ratio</span>
+                    <div class="vid-chip-row" id="vidAspectChips">
+                      <button type="button" class="ctx-chip active" data-aspect="16:9">16:9</button>
+                      <button type="button" class="ctx-chip" data-aspect="9:16">9:16</button>
+                      <button type="button" class="ctx-chip" data-aspect="1:1">1:1</button>
+                    </div>
+                  </div>
+                  <div class="vid-ctrl">
+                    <span class="vid-label">Resolution</span>
+                    <div class="vid-chip-row" id="vidQualityChips">
+                      <button type="button" class="ctx-chip active" data-quality="fast">Fast 480p</button>
+                      <button type="button" class="ctx-chip" data-quality="hd">HD 720p</button>
+                    </div>
+                  </div>
+                  <div class="vid-ctrl">
+                    <span class="vid-label">Clip Length</span>
+                    <div class="vid-chip-row" id="vidDurChips">
+                      <button type="button" class="ctx-chip" data-dur="2">2s</button>
+                      <button type="button" class="ctx-chip active" data-dur="3">3s</button>
+                      <button type="button" class="ctx-chip" data-dur="5">5s</button>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="vid-spec-preview mono" id="vidSpecPreview">832×480 · 49 frames @ 16 fps · 3 steps</div>
+
+                <div class="vid-toggles">
+                  <label class="vid-check hidden" id="vidAudioRow">
+                    <input type="checkbox" id="vidAudioChk" checked>
+                    <span>🔊 Generate synchronized sound effects &amp; audio track (supported by selected model)</span>
+                  </label>
+                  <label class="vid-check hidden" id="vidPauseLlmRow">
+                    <input type="checkbox" id="vidPauseLlmChk" checked>
+                    <span>🧠 Smart VRAM Guard: Temporarily pause local LLM during render to prevent out-of-memory crashes, then auto-resume</span>
+                  </label>
+                </div>
+
+                <details class="vid-adv">
+                  <summary>Advanced Settings (Negative Prompt, Steps, CFG, Seed, Memory Mode)</summary>
+                  <div class="vid-adv-grid">
+                    <div class="tuner-field span-2">
+                      <label for="vidNegPrompt">Negative Prompt</label>
+                      <input id="vidNegPrompt" type="text" placeholder="blurry, distorted, jittery, static frame, watermark">
+                    </div>
+                    <div class="tuner-field">
+                      <label for="vidSteps">Denoise Steps</label>
+                      <input id="vidSteps" type="number" min="1" max="80" placeholder="Auto">
+                    </div>
+                    <div class="tuner-field">
+                      <label for="vidCfg">CFG Scale</label>
+                      <input id="vidCfg" type="number" step="0.5" min="1" max="15" placeholder="Auto">
+                    </div>
+                    <div class="tuner-field">
+                      <label for="vidSeed">Seed (-1 = random)</label>
+                      <div class="dual-input">
+                        <input id="vidSeed" type="number" value="-1">
+                        <button type="button" class="mini-btn" id="btnVidRandSeed" title="Pick random seed">🎲</button>
+                      </div>
+                    </div>
+                    <div class="tuner-field">
+                      <label for="vidMemMode">VRAM Strategy</label>
+                      <select id="vidMemMode">
+                        <option value="auto">Auto (Optimal for Your GPU)</option>
+                        <option value="low-vram">Low-VRAM Safety (CPU Offload + 256px Tiles)</option>
+                        <option value="fast">Max Speed (Keep on GPU)</option>
+                      </select>
+                    </div>
+                  </div>
+                </details>
+
+                <div class="vid-actions-bar">
+                  <button type="button" class="btn btn-primary" id="btnVidGenerate">🎬 Generate Video</button>
+                  <button type="button" class="btn btn-secondary stop hidden" id="btnVidCancel">Stop Render</button>
+                </div>
+              </div>
+
+              <div class="vid-stage">
+                <div class="vid-job-card hidden" id="vidJobCard">
+                  <div class="vid-job-top">
+                    <strong id="vidJobStage">Rendering…</strong>
+                    <span class="mono" id="vidJobSteps">0 / 0 steps</span>
+                    <span class="mono" id="vidJobEta">Elapsed 0.0s</span>
+                  </div>
+                  <div class="prog-track"><div class="prog-fill vid-shimmer" id="vidJobFill" style="width:4%"></div></div>
+                  <details class="vid-logs">
+                    <summary>Live engine output</summary>
+                    <pre id="vidJobLog"></pre>
+                  </details>
+                </div>
+
+                <div class="vid-err-card hidden" id="vidErrCard">
+                  <div class="vid-err-head">
+                    <strong>Render Notice</strong>
+                    <button type="button" class="mini-btn" id="btnVidDismissErr">Dismiss</button>
+                  </div>
+                  <div class="vid-err-body" id="vidErrText"></div>
+                </div>
+
+                <div class="vid-player-card" id="vidPlayerCard">
+                  <div class="vid-empty-stage" id="vidEmptyStage">
+                    <div class="vid-empty-icon">🎬</div>
+                    <h3>Cinema-Grade Local Video Studio</h3>
+                    <p>Run FastWan 2.2, Wan 2.1, LTX-2.3 Audio+Video, and MiniMax-H3 privately on your own hardware using pure GGUF + CUDA/Metal/Vulkan—zero cloud fees or Python setup.</p>
+                    <div class="vid-empty-steps">
+                      <span>1. Install Video Runtime (if prompted above)</span>
+                      <span>2. Download a recommended Video Model Pack</span>
+                      <span>3. Write a prompt or drop an image &amp; click Generate</span>
+                    </div>
+                    <button type="button" class="btn btn-secondary sm" id="btnVidEmptyGoModels">Browse Video Model Packs →</button>
+                  </div>
+
+                  <div class="vid-player-wrap hidden" id="vidPlayerWrap">
+                    <video id="vidPlayer" controls autoplay loop playsinline></video>
+                    <div class="vid-player-meta" id="vidPlayerMeta"></div>
+                    <div class="vid-player-actions">
+                      <a class="btn btn-primary sm" id="btnVidDownload" download>Download Video</a>
+                      <button type="button" class="btn btn-secondary sm" id="btnVidReuse">Reuse Settings</button>
+                      <button type="button" class="mini-btn" id="btnVidOpenClipDir">Show in Folder</button>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="vid-recent-wrap hidden" id="vidRecentWrap">
+                  <div class="vid-label">Recent Renders</div>
+                  <div class="vid-recent-strip" id="vidRecentStrip"></div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- SUB-VIEW 2: Video Models -->
+          <div class="vid-subpane" id="vidTabModels">
+            <div class="vid-models-scroll">
+              <div class="eng-compat-banner">
+                <div class="eng-cb-left">
+                  <div class="eng-cb-top">
+                    <strong>stable-diffusion.cpp Video Engine</strong>
+                    <span class="pill fit-gpu" id="vidEngCardTag">Checking…</span>
+                  </div>
+                  <div class="eng-cb-desc" id="vidEngCardDesc">Verifying local sd-cli binary, GPU acceleration, and FFmpeg MP4 muxer.</div>
+                </div>
+                <div class="eng-cb-actions">
+                  <select id="vidEngModelVariant" aria-label="Video engine backend"></select>
+                  <button type="button" class="btn btn-primary sm" id="btnVidInstallOrUpdate">Install / Update Engine</button>
+                  <button type="button" class="mini-btn" id="btnVidOpenModelsDir">video-models Folder</button>
+                </div>
+              </div>
+
+              <div class="vid-packs-grid" id="vidPacksGrid"></div>
+            </div>
+          </div>
+
+          <!-- SUB-VIEW 3: Video Gallery -->
+          <div class="vid-subpane" id="vidTabGallery">
+            <div class="vid-gallery-grid" id="vidGalleryGrid"></div>
+          </div>
         </div>
 
         <!-- VIEW 2: Hardware -->
@@ -1056,7 +1327,7 @@
         <div class="sc-row"><span>Open standalone Web Chat</span><kbd>O</kbd></div>
         <div class="sc-row"><span>Copy OpenAI API endpoint</span><kbd>C</kbd></div>
         <div class="sc-row"><span>Hide / show hardware metrics</span><span><kbd>M</kbd> / <kbd>Z</kbd></span></div>
-        <div class="sc-row"><span>Switch views</span><span><kbd>1</kbd> – <kbd>9</kbd></span></div>
+        <div class="sc-row"><span>Switch views</span><span><kbd>1</kbd> – <kbd>0</kbd></span></div>
         <div class="sc-row"><span>Show / hide shortcuts</span><span><kbd>?</kbd> <kbd>Esc</kbd></span></div>
       </div>
       <div class="modal-foot">

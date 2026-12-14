@@ -16,7 +16,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  RELEASE_VERSION: "2.1.1"
+  RELEASE_VERSION: "2.2.0"
 
 jobs:
   test-and-build-windows-x64:
@@ -140,13 +140,14 @@ jobs:
         run: |
           TAG="${GITHUB_REF#refs/tags/}"
           NOTES=$(cat <<'EOF'
-          ## ForgeLlama Studio v2.1.1 — Scoped Vision Projector Auto-Detection & Multimodal Chat
+          ## ForgeLlama Studio v2.2.0 — Native Local Video Studio (Zero Python)
 
-          ### What's Fixed & Improved
-          - **Scoped Vision Projector (`mmproj`) Auto-Detection**: Fixed built-in Qwen4 presets failing to recognize collision-safe HF vision files (e.g. `mmproj-F16-qwen4-35b-a3b.gguf`) so multimodal presets (`Balanced`, `1M Max`, `Fast 32K`) immediately show **Ready** with **Vision**, plus single-model fallback for generic `mmproj-F16.gguf` and self-healing for stale overrides.
-          - **Vision Projector & Speculative Draft Selectors in Tuning**: Added explicit `--mmproj` (`Vision Projector`) and `--spec-draft-model` (`Speculative Draft`) dropdown selectors in **Tuning & Flags**, two-way synced with launch flags and preserved by **⚡ Auto-Optimize**.
-          - **Multimodal Image Upload & Paste in Chat**: Added image attachment + clipboard paste support directly in Chat Studio whenever your active model supports Vision.
-          - Includes all `v2.1.0` upgrades: clean Hugging Face discovery filtering, draft booster separation, accurate weight + mmproj + KV VRAM fit, hardware/weight-aware `--moe-cache-mib` / `-ncmoe` optimizer, and 4-way parallel Range downloads.
+          ### What's New
+          - **Native Local Video Studio (`stable-diffusion.cpp`)**: Generate private MP4/WebM videos locally in a dedicated **Video Studio** tab powered by pure-Rust orchestration over `leejet/stable-diffusion.cpp` (`sd-cli -M vid_gen`) with zero Python, Conda, or ComfyUI dependencies.
+          - **1-Click Video Engine & FFmpeg Detection**: Automatically pairs official `stable-diffusion.cpp` builds with matching NVIDIA CUDA 12 (`cudart-sd`), Vulkan, ROCm, Metal (Apple Silicon), or CPU runtimes, verifies DLL loading, and wires system FFmpeg via `SD_FFMPEG_PATH` for smooth H.264 MP4 muxing.
+          - **Curated Local Video Model Packs with Hardware Fit & Shared Encoders**: Includes hardware-scored packs (`FastWan 2.2 Turbo 5B`, `Wan 2.1 VACE 1.3B`, `Wan 2.2 Cinema 5B`, `LTX-2.3 Distilled 22B` with Audio + First→Last Frame, and `MiniMax-H3 FL2VA` with Stereo Audio) plus shared T5-XXL encoder & VAE reuse to save disk space.
+          - **Text-to-Video, Image-to-Video & First→Last Frame Creation**: Features drag-and-drop Start/End keyframes, automatic dimension/frame snapping (`16:9` / `9:16` / `1:1`, Fast 480p / HD 720p, 2s–5s), **AI Prompt Enhancer** via your running local LLM, **Smart VRAM Guard** (auto-pauses and restores your local LLM during renders), live step/ETA logs, and an HTTP `Range`-streaming clip player & gallery.
+          - Includes all `v2.1.1` multimodal vision, `--mmproj` / speculative draft tuning, 4-way Range download, and personal AI Cloud Gateway capabilities.
           EOF
           )
           if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then

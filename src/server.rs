@@ -2,17 +2,18 @@
 
 use crate::{
     advisor, assets, cloudgpu, config, engine, gateway, hf, models, optimizer, platform, qrcode,
-    telemetry,
+    telemetry, video,
 };
 use axum::{
     body::Body,
-    extract::{DefaultBodyLimit, Request, State},
+    extract::{DefaultBodyLimit, Path as AxumPath, Request, State},
     http::{header, HeaderMap, HeaderValue, Method, StatusCode},
     middleware::{self, Next},
     response::{IntoResponse, Response, Sse},
     routing::{get, post},
     Json, Router,
 };
+use bytes::Bytes;
 use futures_util::StreamExt;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -20,10 +21,11 @@ use std::convert::Infallible;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio::sync::{broadcast, Mutex, RwLock};
 use tower_http::compression::CompressionLayer;
 
-pub const APP_VERSION: &str = "2.1.1";
+pub const APP_VERSION: &str = "2.2.0";
 
 pub struct App {
     pub data_dir: String,
@@ -39,6 +41,7 @@ pub struct App {
     pub telemetry: Arc<telemetry::Service>,
     pub downloads: Arc<hf::DownloadManager>,
     pub engine: Arc<engine::Installer>,
+    pub video: Arc<video::VideoManager>,
     pub gateway: Arc<gateway::Manager>,
     pub cloud_gpu: Arc<cloudgpu::Manager>,
     pub sse_tx: broadcast::Sender<String>,
@@ -82,6 +85,7 @@ impl App {
         ));
         let downloads = hf::DownloadManager::new(cfg.hf_token.clone());
         let eng = Arc::new(engine::Installer::new());
+        let vid = video::VideoManager::new();
         let cloud_gpu = cloudgpu::Manager::new(&data_dir);
         let (sse_tx, _) = broadcast::channel(32);
 
@@ -163,6 +167,7 @@ impl App {
                 telemetry: telem,
                 downloads,
                 engine: eng,
+                video: vid,
                 gateway: gw,
                 cloud_gpu,
                 sse_tx,
@@ -175,6 +180,7 @@ impl App {
 
     pub async fn start_services(self: &Arc<Self>) {
         self.engine.set_data_dir(&self.data_dir).await;
+        self.video.set_data_dir(&self.data_dir).await;
         self.telemetry.query_gpu_once_sync().await;
         self.telemetry.poll_once().await;
         self.telemetry.start_background();
@@ -213,6 +219,7 @@ impl App {
     async fn broadcast_loop(self: Arc<Self>) {
         let mut rx_telem = self.telemetry.subscribe();
         let mut rx_cloud = self.cloud_gpu.subscribe();
+        let mut rx_video = self.video.subscribe();
         let mut ticker = tokio::time::interval(Duration::from_millis(1200));
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
@@ -223,6 +230,9 @@ impl App {
                     self.emit_sse_if_subscribed().await;
                 }
                 _ = rx_cloud.recv() => {
+                    self.emit_sse_if_subscribed().await;
+                }
+                _ = rx_video.recv() => {
                     self.emit_sse_if_subscribed().await;
                 }
                 _ = ticker.tick() => {
@@ -274,6 +284,7 @@ impl App {
         let dl = self.downloads.summary();
         let gw = self.gateway.summary();
         let cloud = self.cloud_gpu.snapshot().await;
+        let vid_summary = self.video.compact_summary().await;
         let ui_port = *self.listen_port.read().await;
 
         let mut val = serde_json::to_value(&snap).unwrap_or_else(|_| json!({}));
@@ -299,6 +310,7 @@ impl App {
             obj.insert("uiPort".into(), json!(ui_port));
             obj.insert("downloads".into(), serde_json::to_value(&dl).unwrap_or_default());
             obj.insert("engine".into(), serde_json::to_value(&eng).unwrap_or_default());
+            obj.insert("video".into(), serde_json::to_value(&vid_summary).unwrap_or_default());
             obj.insert("gateway".into(), serde_json::to_value(&gw).unwrap_or_default());
             obj.insert("cloudGPU".into(), serde_json::to_value(&cloud).unwrap_or_default());
         }
@@ -632,6 +644,18 @@ impl App {
             .route("/api/gateway/tunnel", post(handle_gw_tunnel))
             .route("/api/gateway/keys", post(handle_gw_keys))
             .route("/api/gateway/qr", get(handle_gw_qr))
+            .route("/api/video/status", get(handle_video_status))
+            .route("/api/video/engine/install", post(handle_video_engine_install))
+            .route("/api/video/engine/cancel", post(handle_video_engine_cancel))
+            .route("/api/video/packs/download", post(handle_video_pack_download))
+            .route("/api/video/cancel", post(handle_video_cancel))
+            .route("/api/video/enhance-prompt", post(handle_video_enhance_prompt))
+            .route("/api/video/file/{name}", get(handle_video_file))
+            .route("/api/video/delete", post(handle_video_delete))
+            .route(
+                "/api/video/generate",
+                post(handle_video_generate).layer(DefaultBodyLimit::max(32 * 1024 * 1024)),
+            )
             .nest("/api/cloud-gpu", cloud_routes)
             .layer(CompressionLayer::new());
 
@@ -1951,6 +1975,12 @@ async fn handle_open_folder(
             .join("engine")
             .to_string_lossy()
             .to_string(),
+        "videos" => video::runner::videos_dir(&app.data_dir)
+            .to_string_lossy()
+            .to_string(),
+        "video-models" => video::catalog::video_models_root(&cfg.model_dir)
+            .to_string_lossy()
+            .to_string(),
         _ => app.data_dir.clone(),
     };
     let _ = std::fs::create_dir_all(&dir);
@@ -2248,6 +2278,426 @@ async fn handle_cloud_chat(
     resp
 }
 
+/* ---------- Video Studio Routes ---------- */
+
+async fn handle_video_status(State(app): State<Arc<App>>) -> impl IntoResponse {
+    let cfg = app.config.read().await.clone();
+    let snap = app.telemetry.get_snapshot().await;
+    let specs = app.live_specs(&snap).await;
+    let dl = app.downloads.clone();
+    let payload = app
+        .video
+        .full_status(&cfg.model_dir, &specs, |p| dl.is_part_file_active(p))
+        .await;
+    Json(payload)
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct VideoEngineInstallReq {
+    #[serde(default)]
+    variant: String,
+}
+
+async fn handle_video_engine_install(
+    State(app): State<Arc<App>>,
+    Json(req): Json<VideoEngineInstallReq>,
+) -> Response {
+    let snap = app.telemetry.get_snapshot().await;
+    let specs = app.live_specs(&snap).await;
+    match app
+        .video
+        .engine
+        .start_install(req.variant, specs, app.video.notify_tx())
+        .await
+    {
+        Ok(()) => Json(json!({ "ok": true })).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": e })),
+        )
+            .into_response(),
+    }
+}
+
+async fn handle_video_engine_cancel(State(app): State<Arc<App>>) -> impl IntoResponse {
+    app.video.engine.cancel().await;
+    Json(json!({ "ok": true }))
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct VideoPackDownloadReq {
+    pack_id: String,
+    #[serde(default)]
+    include_audio: Option<bool>,
+}
+
+async fn handle_video_pack_download(
+    State(app): State<Arc<App>>,
+    Json(req): Json<VideoPackDownloadReq>,
+) -> Response {
+    let cfg = app.config.read().await.clone();
+    if cfg.model_dir.trim().is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": "Model folder path is not configured." })),
+        )
+            .into_response();
+    }
+    let Some(pack) = video::catalog::find_pack(req.pack_id.trim()) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": "Unknown video model pack." })),
+        )
+            .into_response();
+    };
+
+    let want_audio = req.include_audio.unwrap_or(true);
+    let mut dl_files = Vec::new();
+    for f in &pack.files {
+        if f.role == "audio_vae" && !want_audio {
+            continue;
+        }
+        let dest = video::catalog::pack_file_abs_path(&cfg.model_dir, &f.save_rel_path);
+        let already = dest.is_file() && dest.metadata().map(|m| m.len() > 1024).unwrap_or(false);
+        if already {
+            continue;
+        }
+        if let Some(parent) = dest.parent() {
+            if let Err(e) = std::fs::create_dir_all(parent) {
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({ "ok": false, "error": e.to_string() })),
+                )
+                    .into_response();
+            }
+        }
+        let file_name = dest
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or(&f.save_rel_path)
+            .to_string();
+        dl_files.push(hf::DownloadFile {
+            url: hf::build_download_url(&f.repo_id, &f.repo_path),
+            dest_path: dest.to_string_lossy().into_owned(),
+            file_name,
+            size_bytes: f.size_bytes,
+            downloaded_bytes: 0,
+            done: false,
+        });
+    }
+
+    if dl_files.is_empty() {
+        return Json(json!({ "ok": true, "alreadyInstalled": true })).into_response();
+    }
+
+    let id = app.downloads.enqueue(
+        format!("video:{}", pack.id),
+        pack.name,
+        pack.badge,
+        dl_files,
+    );
+    app.emit_sse_if_subscribed().await;
+    Json(json!({ "ok": true, "id": id })).into_response()
+}
+
+async fn handle_video_generate(
+    State(app): State<Arc<App>>,
+    Json(req): Json<video::runner::GenerateVideoReq>,
+) -> Response {
+    let cfg = app.config.read().await.clone();
+    let snap = app.telemetry.get_snapshot().await;
+    let specs = app.live_specs(&snap).await;
+
+    let llm_running = snap.status == "ready" || snap.status == "generating" || snap.status == "loading";
+    let mut paused_llm = false;
+    if req.pause_llm == Some(true) && llm_running {
+        if app.stop_server().await.is_ok() {
+            paused_llm = true;
+            tokio::time::sleep(Duration::from_millis(600)).await;
+        }
+    }
+    let resume_after = req.resume_llm_after.unwrap_or(true);
+    let app_c = Arc::clone(&app);
+    let rt_handle = tokio::runtime::Handle::try_current().ok();
+
+    match app
+        .video
+        .start_render(req, &cfg.model_dir, &specs, paused_llm, move |did_pause| {
+            if did_pause && resume_after {
+                if let Some(h) = rt_handle {
+                    h.spawn(async move {
+                        let _ = app_c.start_server().await;
+                    });
+                }
+            }
+        })
+        .await
+    {
+        Ok(job) => Json(json!({ "ok": true, "job": job })).into_response(),
+        Err(e) => {
+            if paused_llm && resume_after {
+                let app_r = Arc::clone(&app);
+                tokio::spawn(async move {
+                    let _ = app_r.start_server().await;
+                });
+            }
+            (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "ok": false, "error": e })),
+            )
+                .into_response()
+        }
+    }
+}
+
+async fn handle_video_cancel(State(app): State<Arc<App>>) -> impl IntoResponse {
+    app.video.runner.cancel(&app.video.notify_tx()).await;
+    Json(json!({ "ok": true }))
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct EnhancePromptReq {
+    prompt: String,
+    #[serde(default)]
+    mode: String,
+    #[serde(default)]
+    enable_audio: bool,
+}
+
+async fn handle_video_enhance_prompt(
+    State(app): State<Arc<App>>,
+    Json(req): Json<EnhancePromptReq>,
+) -> Response {
+    let raw = req.prompt.trim();
+    if raw.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": "Write a short scene idea first before enhancing." })),
+        )
+            .into_response();
+    }
+
+    let snap = app.telemetry.get_snapshot().await;
+    let cloud = app.cloud_gpu.snapshot().await;
+    let (target_url, model_name, active) = if cloud.active && cloud.state == "ready" {
+        (
+            format!("http://127.0.0.1:{}/v1/chat/completions", cloud.profile.local_port),
+            cloud.model,
+            true,
+        )
+    } else if snap.status == "ready" || snap.status == "generating" {
+        let port = if snap.port > 0 { snap.port } else { 9931 };
+        (
+            format!("http://127.0.0.1:{port}/v1/chat/completions"),
+            snap.model,
+            true,
+        )
+    } else {
+        (String::new(), String::new(), false)
+    };
+
+    if !active {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "ok": false,
+                "error": "Start your local AI server first to use AI Prompt Enhancer (or write your prompt manually)."
+            })),
+        )
+            .into_response();
+    }
+
+    let mode_note = if req.mode == "i2v" {
+        "Focus on natural subject animation and camera movement building cleanly from the reference start frame."
+    } else if req.mode == "flf2v" {
+        "Describe smooth motion bridging from the opening pose/shot into the closing composition."
+    } else {
+        "Describe subject details, lighting, lens/camera motion, atmosphere, and pacing."
+    };
+    let audio_note = if req.enable_audio {
+        " Also end with a vivid description of matching synchronized ambient sound effects and music."
+    } else {
+        ""
+    };
+
+    let sys = format!(
+        "You are an expert AI video director. Rewrite the user's short idea into ONE cohesive, detailed, filmable 45-85 word prompt for a local video diffusion model. {mode_note}{audio_note} Output ONLY the refined prompt text with no quotes, no headings, and no reasoning commentary."
+    );
+    let body = json!({
+        "model": if model_name.is_empty() { "local" } else { &model_name },
+        "messages": [
+            { "role": "system", "content": sys },
+            { "role": "user", "content": raw }
+        ],
+        "max_tokens": 240,
+        "temperature": 0.7,
+        "chat_template_kwargs": { "enable_thinking": false }
+    });
+
+    match app
+        .http_client
+        .post(&target_url)
+        .timeout(Duration::from_secs(45))
+        .json(&body)
+        .send()
+        .await
+    {
+        Ok(resp) if resp.status().is_success() => {
+            if let Ok(val) = resp.json::<Value>().await {
+                let mut text = val["choices"][0]["message"]["content"]
+                    .as_str()
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                if let Some(end_think) = text.rfind("</think>") {
+                    text = text[end_think + 8..].trim().to_string();
+                }
+                if !text.is_empty() {
+                    return Json(json!({ "ok": true, "prompt": text })).into_response();
+                }
+            }
+            (
+                StatusCode::BAD_GATEWAY,
+                Json(json!({ "ok": false, "error": "Local LLM returned an empty enhancement." })),
+            )
+                .into_response()
+        }
+        Ok(resp) => (
+            StatusCode::BAD_GATEWAY,
+            Json(json!({ "ok": false, "error": format!("Local LLM returned HTTP {}", resp.status().as_u16()) })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::BAD_GATEWAY,
+            Json(json!({ "ok": false, "error": format!("Could not reach local LLM: {e}") })),
+        )
+            .into_response(),
+    }
+}
+
+fn parse_byte_range(hdr: &str, total: u64) -> Option<(u64, u64)> {
+    if total == 0 {
+        return None;
+    }
+    let spec = hdr.trim().strip_prefix("bytes=")?;
+    let first = spec.split(',').next()?.trim();
+    let (a, b) = first.split_once('-')?;
+    if a.is_empty() {
+        let suffix = b.trim().parse::<u64>().ok()?;
+        if suffix == 0 {
+            return None;
+        }
+        let start = total.saturating_sub(suffix);
+        return Some((start, total - 1));
+    }
+    let start = a.trim().parse::<u64>().ok()?;
+    if start >= total {
+        return None;
+    }
+    let end = if b.trim().is_empty() {
+        total - 1
+    } else {
+        b.trim().parse::<u64>().ok()?.min(total - 1)
+    };
+    if start > end {
+        None
+    } else {
+        Some((start, end))
+    }
+}
+
+async fn handle_video_file(
+    State(app): State<Arc<App>>,
+    AxumPath(name): AxumPath<String>,
+    headers: HeaderMap,
+) -> Response {
+    let Some(path) = video::runner::safe_video_path(&app.data_dir, &name) else {
+        return (StatusCode::BAD_REQUEST, "Invalid video filename").into_response();
+    };
+    let Ok(mut file) = tokio::fs::File::open(&path).await else {
+        return (StatusCode::NOT_FOUND, "Video not found").into_response();
+    };
+    let Ok(meta) = file.metadata().await else {
+        return (StatusCode::INTERNAL_SERVER_ERROR, "Could not inspect video").into_response();
+    };
+    let total = meta.len();
+    let ctype = video::runner::content_type_for_video(&name);
+
+    let (status, start, len) = if let Some(rng_hv) = headers.get(header::RANGE).and_then(|v| v.to_str().ok()) {
+        if let Some((s, e)) = parse_byte_range(rng_hv, total) {
+            if file.seek(std::io::SeekFrom::Start(s)).await.is_err() {
+                return (StatusCode::INTERNAL_SERVER_ERROR, "Seek failed").into_response();
+            }
+            (StatusCode::PARTIAL_CONTENT, s, e - s + 1)
+        } else {
+            let mut resp = Response::new(Body::empty());
+            *resp.status_mut() = StatusCode::RANGE_NOT_SATISFIABLE;
+            if let Ok(v) = HeaderValue::from_str(&format!("bytes */{total}")) {
+                resp.headers_mut().insert(header::CONTENT_RANGE, v);
+            }
+            return resp;
+        }
+    } else {
+        (StatusCode::OK, 0, total)
+    };
+
+    let reader = file.take(len);
+    let stream = futures_util::stream::unfold(Some(reader), |opt| async move {
+        let mut r = opt?;
+        let mut buf = vec![0u8; 65_536];
+        match r.read(&mut buf).await {
+            Ok(0) => None,
+            Ok(n) => {
+                buf.truncate(n);
+                Some((Ok::<Bytes, std::io::Error>(Bytes::from(buf)), Some(r)))
+            }
+            Err(e) => Some((Err(e), None)),
+        }
+    });
+
+    let mut resp = Response::new(Body::from_stream(stream));
+    *resp.status_mut() = status;
+    let h = resp.headers_mut();
+    h.insert(header::CONTENT_TYPE, HeaderValue::from_static(ctype));
+    h.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+    if let Ok(v) = HeaderValue::from_str(&len.to_string()) {
+        h.insert(header::CONTENT_LENGTH, v);
+    }
+    if status == StatusCode::PARTIAL_CONTENT {
+        let end = start + len - 1;
+        if let Ok(v) = HeaderValue::from_str(&format!("bytes {start}-{end}/{total}")) {
+            h.insert(header::CONTENT_RANGE, v);
+        }
+    }
+    resp
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct VideoDeleteReq {
+    file_name: String,
+}
+
+async fn handle_video_delete(
+    State(app): State<Arc<App>>,
+    Json(req): Json<VideoDeleteReq>,
+) -> Response {
+    match video::runner::delete_video(&app.data_dir, &req.file_name) {
+        Ok(()) => {
+            let _ = app.video.notify_tx().send(());
+            Json(json!({ "ok": true })).into_response()
+        }
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": e })),
+        )
+            .into_response(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2403,5 +2853,76 @@ mod tests {
         );
         assert_eq!(kind2, "incomplete");
         assert!(msg2.contains("corrupted, incomplete"));
+    }
+
+    #[tokio::test]
+    async fn test_video_status_range_stream_and_validation() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().to_string_lossy().to_string();
+        let app = App::new(data_dir.clone(), 28998);
+        app.video.set_data_dir(&app.data_dir).await;
+        let router = app.build_router();
+
+        // 1. /api/video/status lists all 5 curated packs
+        let st_resp = router
+            .clone()
+            .oneshot(Request::builder().uri("/api/video/status").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(st_resp.status(), StatusCode::OK);
+        let st_json: Value =
+            serde_json::from_slice(&to_bytes(st_resp.into_body(), 1_000_000).await.unwrap())
+                .unwrap();
+        assert_eq!(st_json["ok"], true);
+        assert_eq!(st_json["packs"].as_array().unwrap().len(), 5);
+
+        // 2. /api/video/file blocks traversal and streams HTTP 206 Range cleanly
+        let trav_resp = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/video/file/..%2Fsecret.mp4")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(trav_resp.status(), StatusCode::BAD_REQUEST);
+
+        let vids = video::runner::videos_dir(&data_dir);
+        std::fs::create_dir_all(&vids).unwrap();
+        std::fs::write(vids.join("sample.mp4"), b"0123456789ABCDEF").unwrap();
+
+        let range_resp = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/video/file/sample.mp4")
+                    .header(header::RANGE, "bytes=4-9")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(range_resp.status(), StatusCode::PARTIAL_CONTENT);
+        let bytes = to_bytes(range_resp.into_body(), 1000).await.unwrap();
+        assert_eq!(&bytes[..], b"456789");
+
+        // 3. /api/video/generate rejects empty prompt cleanly
+        let bad_gen = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/video/generate")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(r#"{"packId":"fastwan22-5b","prompt":""}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bad_gen.status(), StatusCode::BAD_REQUEST);
+
+        app.shutdown().await;
     }
 }

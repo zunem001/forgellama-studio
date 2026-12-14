@@ -1995,7 +1995,7 @@ fn match_variant_assets(rel: &GhRelease, variant: &str) -> Result<Vec<ArchiveAss
     Ok(out)
 }
 
-fn verify_binary_loads(bin_path: &str) -> (String, Result<(), String>) {
+pub(crate) fn verify_binary_loads(bin_path: &str) -> (String, Result<(), String>) {
     let dir = Path::new(bin_path).parent().unwrap_or_else(|| Path::new("."));
     let mut cmd = Command::new(bin_path);
     cmd.arg("--version").current_dir(dir);
@@ -2018,7 +2018,7 @@ fn verify_binary_loads(bin_path: &str) -> (String, Result<(), String>) {
     }
 }
 
-fn clean_managed_engine_dir(dir: &Path) {
+pub(crate) fn clean_managed_engine_dir(dir: &Path) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
@@ -2034,7 +2034,7 @@ fn clean_managed_engine_dir(dir: &Path) {
     }
 }
 
-fn copy_stage_into_target(stage_dir: &Path, target_dir: &Path) -> Result<(), String> {
+pub(crate) fn copy_stage_into_target(stage_dir: &Path, target_dir: &Path) -> Result<(), String> {
     let entries = fs::read_dir(stage_dir).map_err(|e| e.to_string())?;
     for e in entries.flatten() {
         let src = e.path();
@@ -2059,7 +2059,7 @@ fn copy_stage_into_target(stage_dir: &Path, target_dir: &Path) -> Result<(), Str
     Ok(())
 }
 
-fn extract_zip_flat(zip_path: &Path, dest_dir: &Path) -> Result<(), String> {
+pub(crate) fn extract_zip_flat(zip_path: &Path, dest_dir: &Path) -> Result<(), String> {
     let f = File::open(zip_path).map_err(|e| e.to_string())?;
     let mut zr = ZipArchive::new(f).map_err(|e| e.to_string())?;
     for i in 0..zr.len() {
@@ -2078,7 +2078,7 @@ fn extract_zip_flat(zip_path: &Path, dest_dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn extract_tar_gz_flat(tgz_path: &Path, dest_dir: &Path) -> Result<(), String> {
+pub(crate) fn extract_tar_gz_flat(tgz_path: &Path, dest_dir: &Path) -> Result<(), String> {
     let f = File::open(tgz_path).map_err(|e| e.to_string())?;
     let gz = GzDecoder::new(f);
     let mut tr = Archive::new(gz);
@@ -2123,7 +2123,7 @@ fn extract_tar_gz_flat(tgz_path: &Path, dest_dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn find_file_recursive(root: &Path, name: &str) -> Option<PathBuf> {
+pub(crate) fn find_file_recursive(root: &Path, name: &str) -> Option<PathBuf> {
     let entries = fs::read_dir(root).ok()?;
     for e in entries.flatten() {
         let p = e.path();
